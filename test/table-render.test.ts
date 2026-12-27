@@ -10,6 +10,21 @@ import {
 } from '../src/features/tables'
 
 describe('renderStaticTable', () => {
+  it.each([
+    ['box', '┌───┬───┐\n│ A │ B │\n├───┼───┤\n│ x │ y │\n└───┴───┘'],
+    ['double', '╔═══╦═══╗\n║ A ║ B ║\n╠═══╬═══╣\n║ x ║ y ║\n╚═══╩═══╝'],
+    ['ascii', '+---+---+\n| A | B |\n+---+---+\n| x | y |\n+---+---+'],
+  ] as const)('parses %s borders through the canonical document parser', (borderKey, source) => {
+    const lines = parseLiveDocumentPlus(source.split('\n'))
+    const model = extractTableData(lines)
+
+    expect(lines.every(line => line.blockType.startsWith('table-'))).toBe(true)
+    expect(model.borderKey).toBe(borderKey)
+    expect(model.headers).toEqual(['A', 'B'])
+    expect(model.rows).toEqual([['x', 'y']])
+    expect(renderStaticTableBlockAt(lines, 0)?.end).toBe(5)
+  })
+
   it('renders inline markdown formatting inside table cells', () => {
     const lines = parseLiveDocumentPlus([
       '| **Etiqueta** | Estado |',

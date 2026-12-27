@@ -1,10 +1,12 @@
 export type TableAlign = 'left' | 'center' | 'right' | 'justify'
+export type TableSelectionScope = 'row' | 'column' | 'table'
 
 export interface TableModel {
   headers: string[]
   rows: string[][]
   colAligns: TableAlign[]
   rowAligns: Record<number, TableAlign>
+  borderKey?: TableBorderKey
 }
 
 export interface TableBorder {
@@ -32,6 +34,7 @@ export const TABLE_BORDERS = {
 } as const satisfies Record<string, TableBorder>
 
 export type TableBorderKey = keyof typeof TABLE_BORDERS
+export const TABLE_DEFAULT_BORDER: TableBorderKey = 'box'
 
 export interface TableCellPos {
   row: number

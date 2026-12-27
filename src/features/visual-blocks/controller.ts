@@ -1,5 +1,9 @@
+import { docOf, selectionOf, winOf } from '../../dom-env.js'
 import { boardFeature } from '../board/index.js'
 import { chartFeature } from '../chart/index.js'
+import { languageName } from '../code/index.js'
+import { DEFAULT_RENDER_LABELS, type RenderLabels } from '../../render-hooks.js'
+import type { LiveLine } from '../../types.js'
 import type {
   VisualBlockCommit,
   VisualBlockFeature,
@@ -24,9 +28,40 @@ type MountedVisualBlock = {
   wrapper: HTMLElement
 }
 
-const FEATURES = new Map<string, VisualBlockFeature>(
+type Features = ReadonlyMap<string, VisualBlockFeature>
+
+const FEATURES: Features = new Map<string, VisualBlockFeature>(
   [boardFeature, chartFeature].map(feature => [feature.id, feature]),
 )
+
+/** Los bloques que se dibujan, a partir de lo que ya sabe el analizador. */
+function drawnBlocks(parsed: readonly LiveLine[], features: Features): VisualBlockSource[] {
+  const blocks: VisualBlockSource[] = []
+  for (let start = 0; start < parsed.length; start += 1) {
+    const { blockType, lang } = parsed[start]
+    if (blockType !== 'code-block-open' && blockType !== 'html-block') continue
+    const html = blockType === 'html-block'
+    let end = start
+    if (html) while (parsed[end + 1]?.blockType === 'html-block') end += 1
+    else while (end < parsed.length && parsed[end].blockType !== 'code-block-close') end += 1
+    if (end >= parsed.length) break
+    const id = html ? 'html' : lang === 'math' ? 'math' : languageName(lang)
+    if (features.has(id)) {
+      const raws = parsed.slice(start, end + 1).map(line => line.raw)
+      blocks.push({
+        id,
+        startLine: start,
+        endLine: end,
+        openLine: raws[0],
+        bodyLines: html ? raws : raws.slice(1, -1),
+        closeLine: raws[raws.length - 1],
+        info: html ? '' : (lang ?? '').slice(id.length).trim(),
+      })
+    }
+    start = end
+  }
+  return blocks
+}
 
 function findVisualBlocks(lines: string[]): VisualBlockSource[] {
   const blocks: VisualBlockSource[] = []
@@ -57,28 +92,50 @@ function findVisualBlocks(lines: string[]): VisualBlockSource[] {
   return blocks
 }
 
+function placeholderText(line: number): string {
+  return `veloxmd-visual-line:${line}`
+}
+
 function blockSignature(source: VisualBlockSource) {
   return [source.openLine, ...source.bodyLines, source.closeLine].join('\n')
 }
 
-function renderMountError(surface: HTMLElement, error: unknown) {
+function renderMountError(surface: HTMLElement, error: unknown, fallback: string) {
   surface.replaceChildren()
   const message = document.createElement('p')
   message.className = 'veloxmd-visual-error'
-  message.textContent = error instanceof Error ? error.message : 'Visual block could not be rendered.'
+  message.textContent = error instanceof Error ? error.message : fallback
   surface.appendChild(message)
+}
+
+export interface VisualBlockOptions {
+  /** Bloques que dibuja la app, además de los propios. */
+  features?: readonly VisualBlockFeature[]
+  labels?: RenderLabels
 }
 
 export class VisualBlockController {
   private entries = new Map<number, MountedVisualBlock>()
+  private readonly features: Features
+  private readonly labels: RenderLabels
+
+  constructor(options: VisualBlockOptions = {}) {
+    this.features = options.features?.length
+      ? new Map([...FEATURES, ...options.features.map(feature => [feature.id, feature] as const)])
+      : FEATURES
+    this.labels = options.labels ?? DEFAULT_RENDER_LABELS
+  }
 
   sync(
     root: HTMLElement,
     lines: string[],
     mode: VisualBlockMode,
     commit: VisualBlockCommit,
+    /** Elemento de una línea, aunque ahora esté fuera del DOM (tapada por su bloque). */
+    elementOf: (line: number) => HTMLElement | null = line => root.querySelector<HTMLElement>(`[data-line="${line}"]`),
+    parsed?: readonly LiveLine[],
   ): void {
-    const sources = findVisualBlocks(lines)
+    const sources = parsed ? drawnBlocks(parsed, this.features) : findVisualBlocks(lines)
     const nextStarts = new Set(sources.map(source => source.startLine))
 
     for (const [start, entry] of this.entries) {
@@ -89,12 +146,12 @@ export class VisualBlockController {
     }
 
     for (const source of sources) {
-      const feature = FEATURES.get(source.id)
+      const feature = this.features.get(source.id)
       if (!feature) continue
 
       const sourceElements: HTMLElement[] = []
       for (let line = source.startLine; line <= source.endLine; line += 1) {
-        const element = root.querySelector<HTMLElement>(`[data-line="${line}"]`)
+        const element = elementOf(line)
         if (element) sourceElements.push(element)
       }
       if (sourceElements.length !== source.endLine - source.startLine + 1) continue
@@ -126,6 +183,47 @@ export class VisualBlockController {
     }
   }
 
+  /** ¿La línea está tapada por un bloque dibujado? */
+  covers(line: number): boolean {
+    return this.entryAt(line) !== null
+  }
+
+  /** Quita el dibujo de los bloques que tocan `[start, end)` y devuelve sus líneas al texto. */
+  release(start: number, end: number): void {
+    for (const [key, entry] of this.entries) {
+      if (entry.source.startLine >= end || entry.source.endLine < start) continue
+      this.destroyEntry(entry)
+      this.entries.delete(key)
+    }
+  }
+
+  /** Los bloques a partir de la línea `from` se movieron `shift` líneas. */
+  shift(from: number, shift: number): void {
+    if (shift === 0 || this.entries.size === 0) return
+    const next = new Map<number, MountedVisualBlock>()
+    for (const [start, entry] of this.entries) {
+      if (start < from) {
+        next.set(start, entry)
+        continue
+      }
+      entry.source.startLine += shift
+      entry.source.endLine += shift
+      entry.wrapper.dataset.startLine = String(entry.source.startLine)
+      entry.sourcePlaceholders.forEach((placeholder, index) => {
+        if (placeholder) placeholder.data = placeholderText(entry.source.startLine + index)
+      })
+      next.set(entry.source.startLine, entry)
+    }
+    this.entries = next
+  }
+
+  private entryAt(line: number): MountedVisualBlock | null {
+    for (const entry of this.entries.values()) {
+      if (line >= entry.source.startLine && line <= entry.source.endLine) return entry
+    }
+    return null
+  }
+
   destroy(): void {
     for (const entry of this.entries.values()) this.destroyEntry(entry)
     this.entries.clear()
@@ -151,18 +249,19 @@ export class VisualBlockController {
     })
     const sourcePlaceholders = sourceElements.map((element, index) => {
       if (index === 0) return null
-      const placeholder = document.createComment(`veloxmd-visual-line:${source.startLine + index}`)
+      const placeholder = document.createComment(placeholderText(source.startLine + index))
       element.replaceWith(placeholder)
       return placeholder
     })
 
     const wrapper = document.createElement('section')
-    wrapper.className = `veloxmd-visual-block veloxmd-${feature.id}-block`
+    wrapper.className = `veloxmd-visual-block veloxmd-${feature.id}-block${feature.plain ? ' veloxmd-visual-plain' : ''}`
+    host.classList.toggle('veloxmd-visual-plain-host', feature.plain === true)
     wrapper.contentEditable = 'false'
     wrapper.dataset.visualBlock = feature.id
     wrapper.dataset.startLine = String(source.startLine)
     wrapper.dataset.visualState = 'loading'
-    wrapper.setAttribute('aria-label', `${feature.id} visual block`)
+    wrapper.setAttribute('aria-label', this.labels.visualBlock.replace('{kind}', feature.id))
 
     if (mode === 'hybrid') {
       const controls = document.createElement('div')
@@ -170,11 +269,20 @@ export class VisualBlockController {
       const editSource = document.createElement('button')
       editSource.type = 'button'
       editSource.className = 'veloxmd-visual-source-button'
-      editSource.textContent = 'Editar'
-      editSource.setAttribute('aria-label', `Editar ${feature.id} en Markdown`)
+      editSource.textContent = feature.plain ? '</>' : this.labels.editBlock
+      editSource.title = this.labels.editBlock
+      editSource.setAttribute('aria-label', this.labels.editBlock)
       editSource.addEventListener('click', () => this.revealSource(root, source.startLine))
       controls.appendChild(editSource)
       wrapper.appendChild(controls)
+      if (feature.plain) {
+        // Un clic en el dibujo lo edita, salvo que caiga en algo que ya hace otra cosa.
+        wrapper.addEventListener('mousedown', event => {
+          if (event.button !== 0 || (event.target as Element).closest('a, button, input, select, textarea, summary, video, audio, iframe')) return
+          event.preventDefault()
+          this.revealSource(root, source.startLine)
+        })
+      }
     }
 
     const surface = document.createElement('div')
@@ -199,6 +307,7 @@ export class VisualBlockController {
       surface,
       source,
       mode,
+      labels: this.labels,
       commit: bodyLines => {
         if (entry.cancelled) return
         commit(source.startLine, source.endLine + 1, [source.openLine, ...bodyLines, source.closeLine])
@@ -216,12 +325,12 @@ export class VisualBlockController {
         .catch(error => {
           if (!entry.cancelled) {
             wrapper.dataset.visualState = 'error'
-            renderMountError(surface, error)
+            renderMountError(surface, error, this.labels.visualBlockError)
           }
         })
     } catch (error) {
       wrapper.dataset.visualState = 'error'
-      renderMountError(surface, error)
+      renderMountError(surface, error, this.labels.visualBlockError)
     }
 
     return entry
@@ -237,15 +346,15 @@ export class VisualBlockController {
     const target = root.querySelector<HTMLElement>(`[data-line="${targetLine}"]`)
     if (!target) return
 
-    requestAnimationFrame(() => {
+    winOf(root).requestAnimationFrame(() => {
       root.focus({ preventScroll: true })
       const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT)
       const textNode = walker.nextNode()
       if (!textNode) return
-      const range = document.createRange()
+      const range = docOf(textNode).createRange()
       range.setStart(textNode, 0)
       range.collapse(true)
-      const selection = window.getSelection()
+      const selection = selectionOf(root)
       selection?.removeAllRanges()
       selection?.addRange(range)
     })
@@ -255,7 +364,7 @@ export class VisualBlockController {
     entry.cancelled = true
     entry.handle?.destroy()
     entry.wrapper.remove()
-    entry.host.classList.remove('veloxmd-visual-host')
+    entry.host.classList.remove('veloxmd-visual-host', 'veloxmd-visual-plain-host')
     entry.host.style.removeProperty('--veloxmd-visual-min-height')
     entry.sourceElements.forEach((element, index) => {
       const placeholder = entry.sourcePlaceholders[index]

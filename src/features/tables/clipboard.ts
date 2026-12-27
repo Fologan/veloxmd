@@ -1,4 +1,5 @@
 import type { LiveLine } from '../../types.js'
+import { getTableBorderKey } from './model.js'
 import { extractTableData, isCompleteTableSelection } from './parse.js'
 import { renderPortableTable, wrapPortableTableCodeBlock } from './portable-render.js'
 import type { TableModel } from './types.js'
@@ -6,7 +7,7 @@ import type { TableModel } from './types.js'
 export type TableDocumentParser = (rawLines: string[]) => LiveLine[]
 
 export function portableTableText(table: TableModel): string {
-  return renderPortableTable(table, { borderKey: 'markdown' }).text
+  return renderPortableTable(table, { borderKey: getTableBorderKey(table) }).text
 }
 
 export function portableTableCode(table: TableModel): string {

@@ -69,8 +69,8 @@ function appendText(
   return element
 }
 
-function renderTitle(svg: SVGSVGElement, spec: ChartSpec, width: number) {
-  const title = svgElement('title', {}, spec.title || 'Chart')
+function renderTitle(svg: SVGSVGElement, spec: ChartSpec, width: number, label: string) {
+  const title = svgElement('title', {}, label)
   const description = svgElement(
     'desc',
     {},
@@ -243,9 +243,9 @@ function renderSeries(svg: SVGSVGElement, spec: ChartSpec, layout: ChartLayout) 
   svg.appendChild(group)
 }
 
-function createStaticChart(spec: ChartSpec, width: number) {
+function createStaticChart(spec: ChartSpec, width: number, label: string) {
   const svg = svgElement('svg', {
-    'aria-label': spec.title || 'Chart',
+    'aria-label': label,
     class: 'veloxmd-chart-svg',
     height: spec.height,
     preserveAspectRatio: 'xMidYMid meet',
@@ -258,7 +258,7 @@ function createStaticChart(spec: ChartSpec, width: number) {
   svg.dataset.chartStatic = 'true'
 
   const layout = createChartLayout(spec, width, spec.height)
-  renderTitle(svg, spec, width)
+  renderTitle(svg, spec, width, label)
   renderLegend(svg, spec, width)
   renderAxes(svg, spec, layout)
   renderSeries(svg, spec, layout)
@@ -280,7 +280,7 @@ export function mountChart(context: VisualBlockMountContext): VisualBlockMountHa
 
   const measuredWidth = Math.round(chartHost.getBoundingClientRect().width)
   const width = Math.max(MIN_CHART_WIDTH, measuredWidth || FALLBACK_CHART_WIDTH)
-  const svg = createStaticChart(parsed.spec, width)
+  const svg = createStaticChart(parsed.spec, width, parsed.spec.title || context.labels.chart)
   chartHost.appendChild(svg)
 
   return {

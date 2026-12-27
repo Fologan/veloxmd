@@ -101,6 +101,7 @@ describe('createTableModel', () => {
     const t = createTableModel(['Name', 'Age'])
     expect(t.rows).toEqual([])
     expect(t.rowAligns).toEqual({})
+    expect(t.borderKey).toBe('box')
   })
 
   it('copies the headers array (does not share reference)', () => {

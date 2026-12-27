@@ -1,0 +1,32 @@
+name: Release
+
+# Pushing a tag like v0.2.0 publishes that version to npm.
+# There is no npm token: npm trusts this workflow (package settings > Trusted publishing).
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: The tag must match the version in package.json
+        run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
+      - run: npm ci
+      - run: npm run build:check
+      - run: npm test
+      - run: npm run build
+      # 0.3.0-beta.1 goes out as "beta", never as "latest".
+      - name: Publish
+        run: |
+          TAG=$(node -p "(require('./package.json').version.split('-')[1] || 'latest').split('.')[0]")
+          npm publish --access public --tag "$TAG"

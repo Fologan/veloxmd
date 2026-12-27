@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const stylePath = resolve(dirname(fileURLToPath(import.meta.url)), '../src/styles.css')
+const stylePath = resolve(dirname(fileURLToPath(import.meta.url)), '../src/base.css')
 
 function ruleBody(css: string, selector: string): string {
   const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')

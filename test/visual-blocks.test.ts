@@ -134,7 +134,7 @@ describe('visual block integration', () => {
     expect(container.querySelector('canvas')).toBeNull()
 
     const edit = container.querySelector<HTMLButtonElement>('.veloxmd-visual-source-button')
-    expect(edit?.textContent).toBe('Editar')
+    expect(edit?.textContent).toBe('Edit')
     edit?.click()
     expect(container.querySelector('.veloxmd-chart-svg')).toBeNull()
 

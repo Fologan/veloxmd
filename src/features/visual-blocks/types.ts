@@ -1,3 +1,5 @@
+import type { RenderLabels } from '../../render-hooks.js'
+
 export type VisualBlockMode = 'static' | 'hybrid'
 
 export type VisualBlockSource = {
@@ -18,12 +20,15 @@ export type VisualBlockMountContext = {
   surface: HTMLElement
   source: VisualBlockSource
   mode: VisualBlockMode
+  labels: RenderLabels
   commit(bodyLines: string[]): void
 }
 
 export type VisualBlockFeature = {
   id: string
   minHeight: number
+  /** Va en el texto, sin marco ni alto mínimo (fórmulas, diagramas, HTML): un clic lo edita. */
+  plain?: boolean
   mount(
     context: VisualBlockMountContext,
   ): VisualBlockMountHandle | void | Promise<VisualBlockMountHandle | void>

@@ -1,12 +1,23 @@
-import type { TableAlign, TableModel } from './types.js'
+import { TABLE_BORDERS, TABLE_DEFAULT_BORDER, type TableAlign, type TableBorderKey, type TableModel } from './types.js'
 
-export function createTableModel(headers: string[], colAligns?: TableAlign[]): TableModel {
+export function createTableModel(
+  headers: string[],
+  colAligns?: TableAlign[],
+  borderKey: TableBorderKey = TABLE_DEFAULT_BORDER,
+): TableModel {
   return {
     headers: [...headers],
     rows: [],
     colAligns: headers.map((_, index) => colAligns?.[index] ?? 'left'),
     rowAligns: {},
+    borderKey,
   }
+}
+
+export function getTableBorderKey(table: TableModel): TableBorderKey {
+  return table.borderKey && table.borderKey in TABLE_BORDERS
+    ? table.borderKey
+    : TABLE_DEFAULT_BORDER
 }
 
 export function getTableCellAlign(table: TableModel, row: number, column: number): TableAlign {

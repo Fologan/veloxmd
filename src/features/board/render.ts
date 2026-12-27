@@ -1,3 +1,4 @@
+import type { RenderLabels } from '../../render-hooks.js'
 import type { VisualBlockMountContext, VisualBlockMountHandle } from '../visual-blocks/types.js'
 import { parseBoard, serializeBoard } from './parse.js'
 import type { BoardCard, BoardModel } from './types.js'
@@ -35,19 +36,19 @@ function boardFromDom(root: HTMLElement, cards: Map<string, BoardCard>, template
   return { ...template, columns }
 }
 
-function renderBoardCard(card: BoardCard) {
+function renderBoardCard(card: BoardCard, labels: RenderLabels) {
   const element = document.createElement('article')
   element.className = 'veloxmd-board-card'
   element.dataset.cardId = card.id
   element.dataset.cardText = card.text
   element.dataset.checked = String(card.checked)
-  element.setAttribute('aria-label', card.text || 'Empty card')
+  element.setAttribute('aria-label', card.text || labels.emptyCard)
 
   const check = document.createElement('button')
   check.type = 'button'
   check.className = 'veloxmd-board-check'
   check.dataset.boardAction = 'toggle'
-  check.setAttribute('aria-label', card.checked ? 'Mark pending' : 'Mark complete')
+  check.setAttribute('aria-label', card.checked ? labels.markPending : labels.markComplete)
   check.textContent = card.checked ? '✓' : ''
 
   const text = document.createElement('span')
@@ -88,7 +89,7 @@ export function mountBoard(context: VisualBlockMountContext): VisualBlockMountHa
     const list = document.createElement('div')
     list.className = 'veloxmd-board-card-list'
     list.dataset.columnId = column.id
-    for (const card of column.cards) list.appendChild(renderBoardCard(card))
+    for (const card of column.cards) list.appendChild(renderBoardCard(card, context.labels))
     columnElement.append(heading, list)
     board.appendChild(columnElement)
   }
@@ -109,7 +110,7 @@ export function mountBoard(context: VisualBlockMountContext): VisualBlockMountHa
     card.dataset.checked = String(checked)
     card.classList.toggle('is-checked', checked)
     button.textContent = checked ? '✓' : ''
-    button.setAttribute('aria-label', checked ? 'Mark pending' : 'Mark complete')
+    button.setAttribute('aria-label', checked ? context.labels.markPending : context.labels.markComplete)
     commitDom()
   }
 

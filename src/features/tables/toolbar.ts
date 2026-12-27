@@ -1,116 +1,155 @@
 // =============================================================================
-// TableToolbar — Floating toolbar for table editing actions
+// TableToolbar — contextual table menu mounted below the editor toolbar
 // =============================================================================
 
-import type { TableAlign } from './types.js'
+import { DEFAULT_TABLE_LABELS, type TableLabels } from './labels.js'
+import { injectStyles, listenOutside } from '../../dom-env.js'
+import { TABLE_BORDERS, type TableAlign, type TableBorderKey, type TableSelectionScope } from './types.js'
 
 export type TableAction =
   | { type: 'add-row' }
   | { type: 'add-col' }
+  | { type: 'insert-row-above' }
+  | { type: 'insert-row-below' }
+  | { type: 'insert-col-before' }
+  | { type: 'insert-col-after' }
   | { type: 'delete-row' }
   | { type: 'delete-col' }
   | { type: 'sort-asc' }
   | { type: 'sort-desc' }
+  | { type: 'select-row' }
+  | { type: 'select-column' }
+  | { type: 'select-table' }
   | { type: 'set-align'; col: number; align: TableAlign }
+  | { type: 'set-selection-align'; align: TableAlign }
+  | { type: 'set-border'; borderKey: TableBorderKey }
   | { type: 'copy' }
   | { type: 'copy-code' }
 
-// Button config: [action, label, title, accent?]
-type BtnCfg = [string, string, string, string?]
+export interface TableToolbarSelection {
+  row: number
+  col: number
+  totalRows: number
+  totalCols: number
+  scope: TableSelectionScope
+  align: TableAlign | null
+}
 
-const ADD_BTNS: BtnCfg[] = [
-  ['add-row',    '+ Row', 'Add row below'],
-  ['add-col',    '+ Col', 'Add column after'],
+const ALIGN_OPTIONS = [
+  { value: 'left', icon: 'L', label: 'alignLeft' },
+  { value: 'center', icon: 'C', label: 'alignCenter' },
+  { value: 'right', icon: 'R', label: 'alignRight' },
+  { value: 'justify', icon: 'J', label: 'alignJustify' },
+] as const satisfies ReadonlyArray<{ value: TableAlign; icon: string; label: keyof TableLabels }>
+
+const borderOptions = (labels: TableLabels): { value: TableBorderKey; label: string }[] => [
+  { value: 'markdown', label: 'Markdown' },
+  { value: 'box', label: labels.borderBox },
+  { value: 'double', label: labels.borderDouble },
+  { value: 'ascii', label: 'ASCII' },
 ]
 
-const DEL_BTNS: BtnCfg[] = [
-  ['delete-row', '- Row', 'Delete current row'],
-  ['delete-col', '- Col', 'Delete current column'],
-]
+const numbered = (label: string, n: number) => label.replace('{n}', String(n))
 
-const SORT_BTNS: BtnCfg[] = [
-  ['sort-asc',  'A\u2191', 'Sort column ascending'],
-  ['sort-desc', 'Z\u2193', 'Sort column descending'],
-]
-
-const ALIGN_OPTIONS: { value: TableAlign; label: string }[] = [
-  { value: 'left',    label: 'L' },
-  { value: 'center',  label: 'C' },
-  { value: 'right',   label: 'R' },
-  { value: 'justify', label: 'J' },
-]
-
-// ---------------------------------------------------------------------------
-// Style injection (once per document)
-// ---------------------------------------------------------------------------
-
-let styleInjected = false
-
-function injectStyles(): void {
-  if (styleInjected) return
-  styleInjected = true
-
-  const css = `
-/* VeloxMD Table Toolbar — floating bar */
+const CSS = `
+/* VeloxMD table menu — fixed-size controls, independent of column count. */
 .veloxmd-table-toolbar {
-  position: absolute;
-  z-index: 900;
-  display: flex;
+  position: static;
+  z-index: auto;
+  display: none;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: thin;
   background: var(--veloxmd-toolbar-bg, #ffffff);
   border: 1px solid var(--veloxmd-toolbar-border, #e1e4e8);
   border-radius: var(--veloxmd-toolbar-radius, 6px);
   box-shadow: var(--veloxmd-toolbar-dropdown-shadow, 0 2px 8px rgba(0,0,0,0.12));
-  padding: 4px 6px;
-  gap: 2px;
+  padding: 5px 10px;
+  gap: 6px;
   user-select: none;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
   pointer-events: auto;
-  opacity: 0;
-  transform: translateY(4px);
-  transition: opacity 0.15s ease, transform 0.15s ease;
+  width: 100%;
+  min-height: 38px;
+  justify-content: flex-start;
 }
 
-.veloxmd-table-toolbar.visible {
-  opacity: 1;
-  transform: translateY(0);
+.veloxmd-table-toolbar.open,
+.veloxmd-table-toolbar.docked.visible {
+  display: flex;
 }
 
-/* Groups */
+.veloxmd-table-toolbar.docked {
+  box-shadow: none;
+  border-radius: 0;
+  flex: 0 0 auto;
+}
+
+.veloxmd-table-toolbar.context-row {
+  border-width: 1px 0 0;
+  border-radius: 0;
+  box-shadow: none;
+  padding-inline: 18px;
+}
+
+.veloxmd-toolbar-btn.table-context-active {
+  color: var(--veloxmd-accent, #0969da);
+  background: color-mix(in srgb, var(--veloxmd-accent, #0969da) 14%, transparent);
+}
+
 .veloxmd-table-toolbar-group {
   display: inline-flex;
   align-items: center;
-  gap: 1px;
+  gap: 2px;
+  flex: 0 0 auto;
 }
 
-/* Separator */
+.veloxmd-table-toolbar-group.framed {
+  min-height: 28px;
+  padding: 2px;
+  border: 1px solid color-mix(in srgb, var(--veloxmd-toolbar-border, #e1e4e8) 76%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--veloxmd-toolbar-button-hover, #f0f1f3) 42%, transparent);
+}
+
+.veloxmd-table-toolbar-label {
+  display: none;
+}
+
+.veloxmd-table-toolbar-label.structural-label {
+  display: inline;
+  padding: 0 2px 0 4px;
+  color: var(--veloxmd-text-muted, #636c76);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: .02em;
+  text-transform: uppercase;
+}
+
 .veloxmd-table-toolbar-sep {
   width: 1px;
-  height: 18px;
+  height: 20px;
   background: var(--veloxmd-toolbar-separator, #d1d5da);
-  margin: 0 4px;
-  flex-shrink: 0;
+  margin: 0 1px;
+  flex: 0 0 auto;
 }
 
-/* Buttons */
 .veloxmd-table-toolbar-btn {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 28px;
-  height: 26px;
+  min-width: 27px;
+  height: 25px;
   padding: 0 6px;
-  border: none;
+  border: 0;
   background: transparent;
   color: var(--veloxmd-toolbar-text, #24292e);
   cursor: pointer;
   border-radius: 4px;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1;
+  font: 600 11px/1 -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
   white-space: nowrap;
-  transition: background 0.12s ease;
+  transition: background .12s ease, color .12s ease;
 }
 
 .veloxmd-table-toolbar-btn:hover {
@@ -119,6 +158,12 @@ function injectStyles(): void {
 
 .veloxmd-table-toolbar-btn:active {
   background: var(--veloxmd-toolbar-button-active, #e1e4e8);
+}
+
+.veloxmd-table-toolbar-btn[aria-pressed="true"] {
+  color: var(--veloxmd-accent, #0969da);
+  background: color-mix(in srgb, var(--veloxmd-accent, #0969da) 18%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--veloxmd-accent, #0969da) 45%, transparent);
 }
 
 .veloxmd-table-toolbar-btn.add {
@@ -133,274 +178,298 @@ function injectStyles(): void {
   color: var(--veloxmd-orange, #bc4c00);
 }
 
-/* Alignment select */
-.veloxmd-table-toolbar-align {
+.veloxmd-table-toolbar-btn:disabled {
+  color: var(--veloxmd-text-muted, #636c76);
+  cursor: default;
+  opacity: .35;
+  background: transparent;
+}
+
+.veloxmd-table-toolbar-selection .veloxmd-table-toolbar-btn {
+  min-width: 52px;
+}
+
+.veloxmd-table-toolbar-border {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: 3px;
+  flex: 0 0 auto;
 }
 
-.veloxmd-table-toolbar-align-label {
-  font-size: 10px;
-  font-weight: 600;
-  color: var(--veloxmd-text-muted, #636c76);
-  margin-right: 2px;
-}
-
-.veloxmd-table-toolbar-align select {
-  height: 24px;
-  padding: 0 2px;
+.veloxmd-table-toolbar-border select {
+  height: 25px;
+  min-width: 104px;
+  padding: 0 5px;
   border: 1px solid var(--veloxmd-toolbar-border, #e1e4e8);
   border-radius: 4px;
   background: var(--veloxmd-toolbar-bg, #ffffff);
   color: var(--veloxmd-toolbar-text, #24292e);
   font-size: 11px;
   cursor: pointer;
-  min-width: 36px;
 }
 
-.veloxmd-table-toolbar-align select:focus-visible {
+.veloxmd-table-toolbar-border select:focus-visible,
+.veloxmd-table-toolbar-btn:focus-visible {
   outline: 2px solid var(--veloxmd-accent, #0969da);
   outline-offset: 1px;
 }
 
-/* Cell indicator */
-.veloxmd-table-toolbar-cell {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--veloxmd-text-muted, #636c76);
-  padding: 0 6px;
-  white-space: nowrap;
-  font-family: 'Cascadia Code', 'Fira Code', monospace;
+@media (max-width: 900px) {
+  .veloxmd-table-toolbar.context-row { padding-inline: 8px; }
 }
 
-/* Reduced motion */
 @media (prefers-reduced-motion: reduce) {
-  .veloxmd-table-toolbar {
-    transition: none;
-  }
-  .veloxmd-table-toolbar-btn {
-    transition: none;
-  }
+  .veloxmd-table-toolbar-btn { transition: none; }
 }
 
-/* Print */
 @media print {
-  .veloxmd-table-toolbar {
-    display: none !important;
-  }
+  .veloxmd-table-toolbar { display: none !important; }
 }
 `
 
-  const style = document.createElement('style')
-  style.textContent = css
-  document.head.appendChild(style)
-}
-
-// ---------------------------------------------------------------------------
-// TableToolbar class
-// ---------------------------------------------------------------------------
-
 export class TableToolbar {
   private el: HTMLElement
-  private cellIndicator: HTMLElement
-  private alignContainer: HTMLElement
+  private rowSelectionButton: HTMLButtonElement
+  private columnSelectionButton: HTMLButtonElement
+  private tableSelectionButton: HTMLButtonElement
+  private borderSelect: HTMLSelectElement
+  private alignButtons: HTMLButtonElement[]
   private actionCb: ((action: TableAction) => void) | null = null
-  private offOutside: (e: MouseEvent) => void
-  private alignSelects: HTMLSelectElement[] = []
+  private offOutside: () => void
+  private active = false
+  private toolbarHost: HTMLElement | null
+  private lastTrigger: HTMLElement | null = null
+  private selection: TableToolbarSelection = {
+    row: -1,
+    col: 0,
+    totalRows: 1,
+    totalCols: 1,
+    scope: 'column',
+    align: 'left',
+  }
 
-  constructor(private container: HTMLElement) {
-    injectStyles()
+  constructor(
+    private container: HTMLElement,
+    toolbarHost: HTMLElement | null = null,
+    private readonly labels: TableLabels = DEFAULT_TABLE_LABELS,
+  ) {
+    injectStyles(container, 'table-toolbar', CSS)
+    this.toolbarHost = toolbarHost
 
     const el = document.createElement('div')
     el.className = 'veloxmd-table-toolbar'
     el.setAttribute('role', 'toolbar')
-    el.setAttribute('aria-label', 'Table editing toolbar')
-
-    // Build toolbar HTML
+    el.setAttribute('aria-label', labels.toolbar)
     el.innerHTML = this.buildHTML()
-    container.appendChild(el)
+    if (toolbarHost) {
+      el.classList.add('context-row')
+      toolbarHost.insertAdjacentElement('afterend', el)
+      toolbarHost.addEventListener('mousedown', this.onToolbarMouseDown, true)
+    } else {
+      el.classList.add('docked')
+      container.insertBefore(el, container.firstChild)
+    }
     this.el = el
 
-    this.cellIndicator = el.querySelector('.veloxmd-table-toolbar-cell')!
-    this.alignContainer = el.querySelector('.veloxmd-table-toolbar-align')!
+    this.rowSelectionButton = el.querySelector<HTMLButtonElement>('[data-action="select-row"]')!
+    this.columnSelectionButton = el.querySelector<HTMLButtonElement>('[data-action="select-column"]')!
+    this.tableSelectionButton = el.querySelector<HTMLButtonElement>('[data-action="select-table"]')!
+    this.borderSelect = el.querySelector<HTMLSelectElement>('[data-border]')!
+    this.alignButtons = Array.from(el.querySelectorAll<HTMLButtonElement>('[data-align]'))
 
-    // Delegated event handler — preventDefault keeps editor focus
     el.addEventListener('mousedown', this.onMouseDown)
-
-    // Handle alignment select changes
     el.addEventListener('change', this.onChange)
 
-    // Close on outside click (hide toolbar)
-    this.offOutside = (e: MouseEvent) => {
-      if (!el.contains(e.target as Node) && el.classList.contains('visible')) {
-        // Don't auto-hide — let the editor control visibility
-      }
-    }
-    document.addEventListener('mousedown', this.offOutside, true)
+    this.offOutside = listenOutside(container, 'document', 'mousedown', (e) => {
+      if (!el.contains(e.target as Node) && !this.toolbarHost?.contains(e.target as Node)) this.close()
+    }, true)
+    this.updateSelection(this.selection)
   }
 
-  // ---- Public API ----
-
-  show(rect: DOMRect): void {
-    const el = this.el
-    const containerRect = this.container.getBoundingClientRect()
-
-    // Position above the table by default
-    let top = rect.top - containerRect.top - el.offsetHeight - 6
-    let left = rect.left - containerRect.left
-
-    // If not enough room above, place below the table
-    if (top < 0) {
-      top = rect.bottom - containerRect.top + 6
-    }
-
-    // Clamp left so toolbar doesn't overflow container
-    const maxLeft = this.container.clientWidth - el.offsetWidth - 4
-    if (left > maxLeft) left = Math.max(0, maxLeft)
-
-    el.style.top = `${top}px`
-    el.style.left = `${left}px`
-    el.classList.add('visible')
+  show(_rect: DOMRect): void {
+    this.active = true
+    this.el.classList.add('visible')
+    this.markTableTriggers(true)
   }
 
   hide(): void {
+    this.active = false
+    this.close()
     this.el.classList.remove('visible')
+    this.markTableTriggers(false)
   }
 
   onAction(callback: (action: TableAction) => void): void {
     this.actionCb = callback
   }
 
-  updateCell(row: number, col: number, totalRows: number, totalCols: number): void {
-    const rowLabel = row === 0 ? 'H' : `R${row}`
-    const colLabel = `C${col + 1}`
-    this.cellIndicator.textContent = `${rowLabel} ${colLabel}`
-    this.cellIndicator.title = `Row ${row === 0 ? 'Header' : row}/${totalRows}, Col ${col + 1}/${totalCols}`
-  }
+  updateSelection(selection: TableToolbarSelection): void {
+    this.selection = { ...selection }
+    const { labels } = this
+    const header = selection.row < 0
+    const selectRow = header ? labels.selectHeader : numbered(labels.selectRow, selection.row + 1)
+    const selectColumn = numbered(labels.selectColumn, selection.col + 1)
 
-  updateAlignments(alignments: TableAlign[]): void {
-    const container = this.alignContainer
-    // Keep the label, rebuild selects
-    const label = container.querySelector('.veloxmd-table-toolbar-align-label')
-    container.innerHTML = ''
-    if (label) container.appendChild(label)
-    else {
-      const lbl = document.createElement('span')
-      lbl.className = 'veloxmd-table-toolbar-align-label'
-      lbl.textContent = 'Align:'
-      container.appendChild(lbl)
+    this.rowSelectionButton.textContent = header ? labels.header : numbered(labels.row, selection.row + 1)
+    this.rowSelectionButton.title = selectRow
+    this.rowSelectionButton.setAttribute('aria-label', selectRow)
+    this.rowSelectionButton.setAttribute('aria-pressed', String(selection.scope === 'row'))
+
+    this.columnSelectionButton.textContent = numbered(labels.column, selection.col + 1)
+    this.columnSelectionButton.title = selectColumn
+    this.columnSelectionButton.setAttribute('aria-label', selectColumn)
+    this.columnSelectionButton.setAttribute('aria-pressed', String(selection.scope === 'column'))
+    this.tableSelectionButton.setAttribute('aria-pressed', String(selection.scope === 'table'))
+
+    for (const button of this.alignButtons) {
+      button.setAttribute('aria-pressed', String(button.dataset.align === selection.align))
     }
 
-    this.alignSelects = []
+    this.setDisabled('delete-row', selection.row < 0 || selection.totalRows <= 2)
+    this.setDisabled('delete-col', selection.totalCols <= 1)
+    this.setDisabled('sort-asc', selection.totalRows <= 1)
+    this.setDisabled('sort-desc', selection.totalRows <= 1)
+  }
 
-    alignments.forEach((align, i) => {
-      const select = document.createElement('select')
-      select.dataset.col = String(i)
-      select.title = `Column ${i + 1} alignment`
-      select.setAttribute('aria-label', `Column ${i + 1} alignment`)
+  /** Compatibility shim for older hosts; the contextual selector owns current alignment now. */
+  updateAlignments(alignments: TableAlign[]): void {
+    if (this.selection.scope !== 'column') return
+    this.updateSelection({ ...this.selection, align: alignments[this.selection.col] ?? 'left' })
+  }
 
-      for (const opt of ALIGN_OPTIONS) {
-        const option = document.createElement('option')
-        option.value = opt.value
-        option.textContent = opt.label
-        if (opt.value === align) option.selected = true
-        select.appendChild(option)
-      }
+  /** Compatibility shim for the former current-cell indicator API. */
+  updateCell(row: number, col: number, totalRows: number, totalCols: number): void {
+    this.updateSelection({ ...this.selection, row: row === 0 ? -1 : row - 1, col, totalRows, totalCols })
+  }
 
-      container.appendChild(select)
-      this.alignSelects.push(select)
-    })
+  updateBorder(borderKey: TableBorderKey): void {
+    this.borderSelect.value = borderKey in TABLE_BORDERS ? borderKey : 'box'
   }
 
   destroy(): void {
-    document.removeEventListener('mousedown', this.offOutside, true)
+    this.offOutside()
+    this.toolbarHost?.removeEventListener('mousedown', this.onToolbarMouseDown, true)
     this.el.removeEventListener('mousedown', this.onMouseDown)
     this.el.removeEventListener('change', this.onChange)
     this.el.remove()
     this.actionCb = null
   }
 
-  // ---- Private ----
-
   private buildHTML(): string {
-    let html = ''
+    const { labels } = this
+    const button = (action: string, content: string, title: string, kind = '', extra = '') =>
+      `<button class="veloxmd-table-toolbar-btn${kind && ` ${kind}`}" data-action="${action}" title="${title}" aria-label="${title}"${extra}>${content}</button>`
+    const group = (label: string, content: string, kind = 'framed') =>
+      `<div class="veloxmd-table-toolbar-group${kind && ` ${kind}`}" role="group" aria-label="${label}">${content}</div>`
+    const caption = (text: string, kind = '') => `<span class="veloxmd-table-toolbar-label${kind && ` ${kind}`}">${text}</span>`
+    const separator = '<div class="veloxmd-table-toolbar-sep" role="separator"></div>'
 
-    // Add buttons (green)
-    html += '<div class="veloxmd-table-toolbar-group">'
-    for (const [action, label, title] of ADD_BTNS) {
-      html += `<button class="veloxmd-table-toolbar-btn add" data-action="${action}" title="${title}" aria-label="${title}">${label}</button>`
-    }
-    html += '</div>'
-
-    // Delete buttons (red)
-    html += '<div class="veloxmd-table-toolbar-group">'
-    for (const [action, label, title] of DEL_BTNS) {
-      html += `<button class="veloxmd-table-toolbar-btn destructive" data-action="${action}" title="${title}" aria-label="${title}">${label}</button>`
-    }
-    html += '</div>'
-
-    // Separator
-    html += '<div class="veloxmd-table-toolbar-sep" role="separator"></div>'
-
-    // Sort buttons
-    html += '<div class="veloxmd-table-toolbar-group">'
-    for (const [action, label, title] of SORT_BTNS) {
-      html += `<button class="veloxmd-table-toolbar-btn" data-action="${action}" title="${title}" aria-label="${title}">${label}</button>`
-    }
-    html += '</div>'
-
-    // Separator
-    html += '<div class="veloxmd-table-toolbar-sep" role="separator"></div>'
-
-    // Alignment dropdowns (populated dynamically)
-    html += '<div class="veloxmd-table-toolbar-align">'
-    html += '<span class="veloxmd-table-toolbar-align-label">Align:</span>'
-    html += '</div>'
-
-    // Separator
-    html += '<div class="veloxmd-table-toolbar-sep" role="separator"></div>'
-
-    // Copy button
-    html += '<div class="veloxmd-table-toolbar-group">'
-    html += `<button class="veloxmd-table-toolbar-btn copy" data-action="copy" title="Copy portable table" aria-label="Copy portable table">Copy</button>`
-    html += `<button class="veloxmd-table-toolbar-btn copy" data-action="copy-code" title="Copy portable table as Markdown code block" aria-label="Copy portable table as Markdown code block">Copy Code</button>`
-    html += '</div>'
-
-    // Cell indicator
-    html += '<div class="veloxmd-table-toolbar-cell" title="Current cell">-- --</div>'
-
-    return html
+    return [
+      group(labels.selection,
+        button('select-row', labels.header, labels.selectHeader, '', ' aria-pressed="false"') +
+        button('select-column', numbered(labels.column, 1), numbered(labels.selectColumn, 1), '', ' aria-pressed="true"') +
+        button('select-table', labels.all, labels.selectTable, '', ' aria-pressed="false"'),
+        'framed veloxmd-table-toolbar-selection'),
+      group(labels.rows,
+        caption(labels.rows, 'structural-label') +
+        button('insert-row-above', '+↑', labels.insertRowAbove, 'add') +
+        button('insert-row-below', '+↓', labels.insertRowBelow, 'add') +
+        button('delete-row', '−', labels.deleteRow, 'destructive')),
+      group(labels.columns,
+        caption(labels.columns, 'structural-label') +
+        button('insert-col-before', '+←', labels.insertColumnBefore, 'add') +
+        button('insert-col-after', '+→', labels.insertColumnAfter, 'add') +
+        button('delete-col', '−', labels.deleteColumn, 'destructive')),
+      group(labels.align,
+        caption(labels.align) +
+        ALIGN_OPTIONS.map(({ value, icon, label }) =>
+          button('set-selection-align', icon, labels[label], '', ` data-align="${value}" aria-pressed="false"`)).join('')),
+      group(labels.sortAsc, button('sort-asc', 'A↑', labels.sortAsc) + button('sort-desc', 'Z↓', labels.sortDesc), ''),
+      separator,
+      `<label class="veloxmd-table-toolbar-border">${caption(labels.border)}<select data-border="true" aria-label="${labels.borderStyle}">${
+        borderOptions(labels).map(({ value, label }) => `<option value="${value}">${label}</option>`).join('')
+      }</select></label>`,
+      separator,
+      group(labels.copy, button('copy', labels.copy, labels.copyTitle, 'copy') + button('copy-code', labels.copyCode, labels.copyCodeTitle, 'copy'), ''),
+    ].join('')
   }
 
   private onMouseDown = (e: MouseEvent): void => {
-    const btn = (e.target as Element).closest('[data-action]') as HTMLElement | null
-    if (!btn) return
+    const button = (e.target as Element).closest<HTMLButtonElement>('[data-action]')
+    if (!button || button.disabled) return
     e.preventDefault()
+    e.stopPropagation()
 
-    const action = btn.dataset.action!
+    const action = button.dataset.action
+    if (action === 'set-selection-align') {
+      this.actionCb?.({ type: action, align: button.dataset.align as TableAlign })
+      return
+    }
 
     switch (action) {
       case 'add-row':
       case 'add-col':
+      case 'insert-row-above':
+      case 'insert-row-below':
+      case 'insert-col-before':
+      case 'insert-col-after':
       case 'delete-row':
       case 'delete-col':
       case 'sort-asc':
       case 'sort-desc':
+      case 'select-row':
+      case 'select-column':
+      case 'select-table':
       case 'copy':
       case 'copy-code':
         this.actionCb?.({ type: action } as TableAction)
+        if (action === 'copy' || action === 'copy-code') this.close()
         break
     }
   }
 
   private onChange = (e: Event): void => {
     const select = e.target as HTMLSelectElement
-    if (!select.dataset.col) return
+    if (!select.dataset.border) return
     e.preventDefault()
+    e.stopPropagation()
+    this.actionCb?.({ type: 'set-border', borderKey: select.value as TableBorderKey })
+  }
 
-    const col = parseInt(select.dataset.col, 10)
-    const align = select.value as TableAlign
-    this.actionCb?.({ type: 'set-align', col, align })
+  private onToolbarMouseDown = (e: MouseEvent): void => {
+    if (!this.active) return
+    const trigger = (e.target as Element | null)?.closest<HTMLElement>('[data-action="table"]')
+    if (!trigger || !this.toolbarHost?.contains(trigger)) return
+    e.preventDefault()
+    e.stopPropagation()
+    this.lastTrigger = trigger
+    if (this.el.classList.contains('open')) this.close()
+    else this.open()
+  }
+
+  private open(): void {
+    this.el.classList.add('open')
+    this.lastTrigger?.setAttribute('aria-expanded', 'true')
+  }
+
+  private close(): void {
+    this.el.classList.remove('open')
+    this.lastTrigger?.setAttribute('aria-expanded', 'false')
+    this.lastTrigger = null
+  }
+
+  private markTableTriggers(active: boolean): void {
+    this.toolbarHost?.querySelectorAll<HTMLElement>('[data-action="table"]').forEach(trigger => {
+      trigger.classList.toggle('table-context-active', active)
+      trigger.setAttribute('aria-haspopup', active ? 'true' : 'false')
+      trigger.setAttribute('aria-expanded', 'false')
+      trigger.dataset.title ??= trigger.title
+      trigger.title = active ? this.labels.actions : trigger.dataset.title
+    })
+  }
+
+  private setDisabled(action: string, disabled: boolean): void {
+    const button = this.el.querySelector<HTMLButtonElement>(`[data-action="${action}"]`)
+    if (button) button.disabled = disabled
   }
 }

@@ -67,3 +67,42 @@
   color: var(--veloxmd-text-muted);
   white-space: normal;
 }
+
+/* Fórmulas, diagramas y HTML: parte del texto, sin marco. */
+.live-line.veloxmd-visual-plain-host {
+  min-height: 0;
+  contain: style;
+  content-visibility: visible;
+}
+
+.veloxmd-visual-block.veloxmd-visual-plain {
+  min-height: 1.85em;
+  margin: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  overflow: visible;
+  cursor: text;
+  white-space: normal;
+}
+
+.veloxmd-visual-block.veloxmd-visual-plain:hover {
+  border-color: var(--veloxmd-border);
+}
+
+.veloxmd-visual-plain > .veloxmd-visual-controls {
+  top: 4px;
+  right: 4px;
+  opacity: 0;
+}
+
+.veloxmd-visual-plain:hover > .veloxmd-visual-controls,
+.veloxmd-visual-plain:focus-within > .veloxmd-visual-controls {
+  opacity: 1;
+}
+
+.veloxmd-math-block .veloxmd-visual-surface {
+  padding: 0.4em 0;
+  overflow-x: auto;
+  text-align: center;
+}

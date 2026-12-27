@@ -83,7 +83,7 @@ describe('table clipboard integration', () => {
     select(root, 0, 0, 0, source.split('\n')[0].length)
     const partial = clipboardEvent()
     root.dispatchEvent(partial.event)
-    expect(partial.values.get('text/plain')).toBe(source.split('\n')[0])
+    expect(partial.values.get('text/plain')).toBe(line(root, 0).textContent)
   })
 
   it('routes Copy and Copy Code through the portable renderer', async () => {
@@ -104,5 +104,18 @@ describe('table clipboard integration', () => {
     expect(writes[1]).toMatch(/\n```$/)
     expect(writes[1]).not.toContain('\t')
     expect(editor.refreshTableFontMetrics()).toBe(true)
+  })
+
+  it('preserves a selected Box Drawing border in portable clipboard text', () => {
+    const source = '┌──────┬─────────┐\n│ City │ Country │\n├──────┼─────────┤\n│ 東京 │ 日本    │\n└──────┴─────────┘'
+    editor.setValue(source)
+    select(root, 0, 0, 4, source.split('\n')[4].length)
+
+    const complete = clipboardEvent()
+    root.dispatchEvent(complete.event)
+    const copied = complete.values.get('text/plain')!
+    expect(copied.startsWith('┌')).toBe(true)
+    expect(copied.endsWith('┘')).toBe(true)
+    expect(copied).not.toContain('\t')
   })
 })

@@ -3,17 +3,21 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = dirname(fileURLToPath(import.meta.url))
-const sourcePath = resolve(root, 'src/styles.css')
-const featurePaths = [
-  resolve(root, 'src/features/visual-blocks/styles.css'),
-  resolve(root, 'src/features/board/styles.css'),
-  resolve(root, 'src/features/chart/styles.css'),
-]
+const IMPORT = /^@import ['"](.+?)['"];\r?$/gm
 
-const source = await readFile(sourcePath, 'utf8')
-const base = source.replace(/^@import ['"].+?['"];\r?\n/gm, '').trimStart()
-const features = await Promise.all(featurePaths.map(path => readFile(path, 'utf8')))
-const output = [base.trimEnd(), ...features.map(css => css.trim())].join('\n\n') + '\n'
+/** El CSS de `path` con sus `@import` sustituidos por su contenido, en el mismo orden. */
+async function bundle(path) {
+  const source = await readFile(path, 'utf8')
+  const parts = []
+  let at = 0
+  for (const match of source.matchAll(IMPORT)) {
+    parts.push(source.slice(at, match.index), await bundle(resolve(dirname(path), match[1])))
+    at = match.index + match[0].length
+  }
+  parts.push(source.slice(at))
+  return parts.map(part => part.trim()).filter(Boolean).join('\n\n')
+}
 
+const output = await bundle(resolve(root, 'src/styles.css'))
 await mkdir(resolve(root, 'dist'), { recursive: true })
-await writeFile(resolve(root, 'dist/styles.css'), output, 'utf8')
+await writeFile(resolve(root, 'dist/styles.css'), `${output}\n`, 'utf8')

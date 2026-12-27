@@ -11,7 +11,7 @@ describe('createSegmentNodePlus', () => {
     const el = node as HTMLElement
     expect(el.tagName).toBe('SUP')
     expect(el.className).toBe('live-citation')
-    expect(el.textContent).toBe('citas 2')
+    expect(el.textContent).toBe('2 sources')
     expect(el.title).toBe('turn26view0, turn27view0')
     expect(el.dataset.raw).toBe(raw)
     expect(el.textContent).not.toMatch(/[\uE200-\uE202]/)

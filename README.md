@@ -1,168 +1,180 @@
 # VeloxMD
 
-Engine de Markdown in-place para web, sin framework de UI. El texto se formatea en el mismo lugar donde se edita y conserva paridad de caracteres entre el Markdown crudo y el DOM. Chart usa un renderer Canvas propio y virtualizado; Board usa DOM y Pointer Events nativos.
+A Markdown editor that renders **in place, as you type**. No split view: the line you are on shows its Markdown, everything else shows the result.
 
-Este repositorio es el espejo standalone del engine que vive dentro de Zafiro. La versión actual es `0.1.0-alpha.5`.
+- Vanilla TypeScript, **zero dependencies**. Works with any framework, or none.
+- Your text is never rewritten: what you get from `getValue()` is exactly what was typed.
+- Tables, folding, multiple cursors, search, `[[wikilinks]]`, callouts, properties, images, right-to-left text.
+- Fast: about 5 ms per key in a normal note, and still usable at 1 MB.
 
-## Fuente de verdad
+[Demo](https://veloxmd.vercel.app) · [Changelog](CHANGELOG.md)
 
-La copia canónica y viva está en:
+## Install
 
-```text
-C:\CODE\Zafiro\packages\@fologan\veloxmd
+```bash
+npm install veloxmd
 ```
-
-La dirección de sincronización es siempre:
-
-```text
-Zafiro (canónico) -> C:\CODE\veloxmd (espejo standalone)
-```
-
-Los cambios de runtime no deben desarrollarse primero en este espejo para copiarlos después a Zafiro. El payload compartido incluye `src/`, `test/`, `build-styles.mjs`, las configuraciones de TypeScript, tsup y Vitest, `LICENSE`, `AGENTS.md` y `UBIQUITOUS_LANGUAGE.md`.
-
-El shell propio de este repositorio se conserva aparte: `.git`, `.github`, `.gitignore`, `index.html`, `spec/`, `TODO.md`, `package-lock.json` y los archivos locales ignorados. El nombre de paquete standalone continúa siendo `veloxmd`; dentro del monorepo canónico se llama `@fologan/veloxmd`.
-
-## Límite de responsabilidad
-
-VeloxMD contiene exclusivamente capacidades del engine Markdown:
-
-- Parseo inline y por bloques.
-- Render DOM y estilos.
-- Viewer de solo lectura.
-- Editor in-place y manejo de selección/cursor.
-- Modos `source` y `hybrid`.
-- Toolbar y edición de tablas.
-- Reconocimiento de sintaxis de referencias.
-- Bloques visuales inline: Board respaldado por tareas Markdown y Chart respaldado por JSON data-only.
-
-VeloxMD no contiene ni debe contener:
-
-- Apertura o escaneo de vaults.
-- Resolución de rutas o navegación entre archivos.
-- Índices, backlinks o búsqueda.
-- Persistencia, SQLite o acceso al filesystem.
-- Memoria, datasets, embeddings o LLMs.
-- Tauri o lógica propia de una aplicación host.
-
-La feature `reference-syntax` sólo reconoce links Markdown, imágenes, `[[wikilinks]]` y `![[embeds]]`. Preserva el texto fuente y expone metadatos genéricos `data-reference-*`; resolver el destino corresponde por completo a la aplicación consumidora.
-
-## Consumo local
-
-No es necesario publicar nada en npm.
-
-Primero prepara el engine:
-
-```powershell
-cd C:\CODE\veloxmd
-npm install
-npm run build
-```
-
-Después, desde una aplicación hermana como FastMD:
-
-```powershell
-cd C:\CODE\FastMD
-npm install ..\veloxmd
-```
-
-La dependencia resultante puede declararse de forma reproducible así:
-
-```json
-{
-  "dependencies": {
-    "veloxmd": "file:../veloxmd"
-  }
-}
-```
-
-El paquete exporta archivos generados en `dist/`, por lo que el engine debe compilarse después de sincronizar cambios y antes de ejecutar o construir la aplicación consumidora.
-
-## Uso rápido
 
 ```ts
 import { LiveEditorPlus } from 'veloxmd'
 import 'veloxmd/styles.css'
 
 const editor = new LiveEditorPlus(document.getElementById('editor')!, {
+  value: '# Hello **world**',
+  viewMode: 'hybrid',
   toolbar: true,
-  placeholder: 'Escribe Markdown...',
-  onChange: (markdown) => console.log(markdown),
+  onChange: (markdown) => save(markdown),
 })
-
-editor.setValue('# Hola **mundo**')
-editor.setViewMode('hybrid')
 ```
 
-Viewer estático:
+Call `editor.destroy()` when you are done with it.
+
+### React
+
+```tsx
+import { useEffect, useRef } from 'react'
+import { LiveEditorPlus } from 'veloxmd'
+import 'veloxmd/styles.css'
+
+export function MarkdownEditor({ initial, onChange }: { initial: string; onChange(text: string): void }) {
+  const holder = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const editor = new LiveEditorPlus(holder.current!, { value: initial, viewMode: 'hybrid', onChange })
+    return () => editor.destroy()
+  }, [])
+  return <div ref={holder} />
+}
+```
+
+### Read-only view
 
 ```ts
 import { LiveViewer } from 'veloxmd'
-import 'veloxmd/styles.css'
 
 const viewer = new LiveViewer(document.getElementById('preview')!)
-viewer.setValue('# Documento')
+viewer.setValue('# Document')
 ```
 
-## Modos
+## Views
 
-| Modo | Superficie | Comportamiento |
+| View | How | What you see |
 | --- | --- | --- |
-| `source` | `LiveEditorPlus` | Markdown editable con sintaxis visible. |
-| `hybrid` | `LiveEditorPlus` | Oculta sintaxis no enfocada y la revela al editar, optimizado por bloque. |
-| `static` | `LiveViewer` | Render de solo lectura sin `contenteditable`. |
+| `hybrid` | `LiveEditorPlus` | The result, with the Markdown of the line you are editing |
+| `source` | `LiveEditorPlus` | Markdown, lightly styled |
+| static | `LiveViewer` | The result, not editable |
 
-## Capacidades actuales
+Switch at any time with `editor.setViewMode('source')`; the cursor and the scroll stay where they were.
 
-- Headings, párrafos, blockquotes, listas y horizontal rules.
-- Bold, italic, bold-italic, strikethrough y código inline.
-- Links, imágenes, autolinks y links de referencia.
-- Wikilinks y embeds con metadata genérica no resuelta.
-- Code fences, task lists, footnotes y HTML inline soportado.
-- Math inline y por bloque, highlight, superíndice y subíndice.
-- Tablas con alineación, render estático y edición asistida.
-- Details/summary y alt headings.
-- Toolbar, atajos, undo/redo, clipboard e IME/composition.
-- Selección entre líneas, navegación por teclado y autoscroll del caret.
-- Render incremental por bloque con fallback seguro a render completo.
-- Character parity: cada carácter del Markdown crudo permanece representado en el DOM editable.
+## Options
 
-Las carpetas `features/mermaid` y `features/kanban` son scaffolds de organización; todavía no contienen runtime activo.
+Everything is optional.
 
-## API principal
+| Option | Default | |
+| --- | --- | --- |
+| `value` | `''` | Initial text |
+| `viewMode` | `'source'` | `'hybrid'` or `'source'` |
+| `toolbar` | `false` | Formatting toolbar |
+| `locale` | `'en'` | `'en'` or `'es'` |
+| `labels` | | Change single texts, e.g. `{ general: { placeholder: 'Write…' } }` |
+| `onChange(text)` | | The text changed |
+| `onStats(stats)` | | Words and characters, once typing stops |
+| `editable` | `true` | `false` to only read, select and copy |
+| `direction` | `'ltr'` | `'rtl'` for Arabic, Hebrew… |
+| `smartLists`, `autoPairBrackets`, `autoPairMarkdown`, `convertHtml`, `foldHeadings`, `foldIndent` | `true` | Typing and folding behavior |
+| `comfort` | | `lineNumbers`, `readableLineLength`, `indentGuides`, `activeLine`, `tabSize`, `useTab`… |
+| `spellChecker` | | `'browser'`, or an object with `check`, `suggest` and `addWord` |
+| `contextMenu` | `true` | Right-click menu |
+
+Change most of them later: `editor.setOptions({ editable: false, comfort: { lineNumbers: true } })`.
+
+With `spellChecker: 'browser'`, Shift + right-click opens the browser's menu with its suggestions.
+
+## Connect it to your app
+
+The editor knows nothing about your files. You tell it what it needs:
 
 ```ts
-new LiveEditor(container, options)
-new LiveEditorPlus(container, options)
-new LiveViewer(container)
+const editor = new LiveEditorPlus(element, {
+  viewMode: 'hybrid',
 
-editor.setValue(markdown)
-editor.getValue()
-editor.setViewMode('source' | 'hybrid')
-editor.insert(text)
-editor.toggleInline(before, after, placeholder)
-editor.toggleBlock(prefix)
-editor.insertTemplate(template)
-editor.undo()
-editor.redo()
-editor.destroy()
+  // Draw what only your app can resolve.
+  hooks: {
+    imageUrl: async (target) => `/files/${encodeURIComponent(target)}`,
+    renderMath: (holder, tex, display) => { holder.innerHTML = renderTex(tex, display) },
+    renderEmbed: (holder, { target }) => { holder.textContent = `Note: ${target}` },
+    renderBlock: (holder, { language, content }) => drawDiagram(holder, language, content),
+  },
+
+  // Suggestions for [[…]] and #…
+  completionSource: {
+    notes: async (query) => findNotes(query).map((note) => ({ title: note.title, path: note.path })),
+    headings: async (note, query) => findHeadings(note, query),
+    tags: async (query) => findTags(query),
+  },
+
+  // Pasted or dropped files: store them and return their path.
+  saveAttachment: async (file) => upload(file),
+})
+
+editor.setLinkHandlers({
+  open: (link, { newTab }) => openNote(link.target + link.subpath, newTab),
+  openExternal: (url) => window.open(url, '_blank', 'noopener'),
+})
 ```
 
-También se exportan parsers, renderers, utilidades de cursor y primitives del table engine desde `src/index.ts`.
+If something your hooks draw changes outside the note, call `editor.refreshViews()`.
 
-## Verificación
+### Several documents, one editor
 
-```powershell
+```ts
+editor.open(text, 'notes/today.md')
+```
+
+Each key keeps its own undo history, cursor and folds.
+
+### Commands
+
+```ts
+import { editorCommands } from 'veloxmd'
+
+editorCommands() // [{ id: 'editor:toggle-bold', name: 'Bold', shortcut: 'Ctrl+B' }, …]
+editor.runCommand('editor:toggle-bold')
+```
+
+Build your own toolbar, menu or palette with them. Pass `commands: { 'app:export': () => exportNote() }` to add yours.
+
+### Main methods
+
+`getValue` · `setValue` · `open` · `setText` · `insert` · `edit` · `select` · `getSelection` · `focus` · `coordsAt` · `runCommand` · `setViewMode` · `setOptions` · `openSearch` · `foldAll` · `unfoldAll` · `getStats` · `refreshViews` · `moveTo` · `destroy`
+
+Everything is typed; your editor's autocompletion is the full reference.
+
+## Theming
+
+Override the CSS variables on `:root` or any container, and add `data-theme="dark"` to an ancestor for the dark theme:
+
+```css
+:root {
+  --veloxmd-accent: #7c3aed;
+  --veloxmd-text: #1f2328;
+  --veloxmd-surface: #f6f8fa;
+  --veloxmd-readable-width: 760px;
+}
+```
+
+## Development
+
+```bash
+npm install
+npm run dev      # demo
 npm test
-npm run build:check
 npm run build
 ```
 
-`dist/` es un artefacto local generado y no forma parte del payload sincronizado ni del control de versiones.
+`src/` and `test/` are synced from the app where VeloxMD is developed, so accepted pull requests are applied there first and come back with the next release.
 
-## Publicación
+To release, push a tag that matches the version in `package.json` (`v0.2.0`). GitHub Actions tests it and publishes it to npm.
 
-El flujo local mediante `file:../veloxmd` cubre el consumo entre los tres repositorios. Esta puesta al corriente no requiere `npm publish`, un registro privado ni `npm link` global.
+## License
 
-## Licencia
-
-[MIT](LICENSE) - Fologan
+[MIT](LICENSE) © Fologan

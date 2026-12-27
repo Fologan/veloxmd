@@ -2,30 +2,55 @@
 // Base Renderer — segment → DOM node, line → div element
 // =============================================================================
 
-import type { LiveSegment, LiveLine } from './types.js'
+import type { HighlightColor, InlineMark, LiveSegment, LiveLine } from './types.js'
 import { createReferenceNode } from './features/reference-syntax/render.js'
 
-export function createSegmentNode(seg: LiveSegment): Node {
+const MARK_TAG: Readonly<Record<InlineMark, string>> = {
+  bold: 'strong',
+  italic: 'em',
+  strikethrough: 'del',
+  highlight: 'mark',
+  underline: 'u',
+  superscript: 'sup',
+  subscript: 'sub',
+  keyboard: 'kbd',
+  small: 'small',
+  code: 'code',
+}
+
+export function createMarkElement(mark: InlineMark, color?: HighlightColor): HTMLElement {
+  const el = document.createElement(MARK_TAG[mark])
+  if (mark === 'highlight' && color) el.className = `live-highlight-${color}`
+  return el
+}
+
+/** Mete `node` en los formatos que lleva encima, de fuera adentro. */
+export function wrapMarks(node: Node, seg: LiveSegment): Node {
+  let current = node
+  for (let i = (seg.marks?.length ?? 0) - 1; i >= 0; i--) {
+    const wrapper = createMarkElement(seg.marks![i], seg.color)
+    wrapper.appendChild(current)
+    current = wrapper
+  }
+  return current
+}
+
+function span(className: string, text: string): HTMLElement {
+  const el = document.createElement('span')
+  el.className = className
+  el.textContent = text
+  return el
+}
+
+/** El nodo de un segmento, sin los formatos que lleve encima (`marks`). */
+export function createBareSegmentNode(seg: LiveSegment): Node {
   const reference = createReferenceNode(seg)
   if (reference) return reference
 
   switch (seg.kind) {
-    case 'syntax': {
-      const s = document.createElement('span')
-      s.className = 'syntax'
-      s.textContent = seg.text
-      return s
-    }
-    case 'bold': {
-      const el = document.createElement('strong')
-      el.textContent = seg.text
-      return el
-    }
-    case 'italic': {
-      const el = document.createElement('em')
-      el.textContent = seg.text
-      return el
-    }
+    case 'syntax': return span('syntax', seg.text)
+    case 'link-text': return span('live-link-text', seg.text)
+    case 'link-url': return span('live-link-url', seg.text)
     case 'bold-italic': {
       const el = document.createElement('strong')
       const em = document.createElement('em')
@@ -33,25 +58,18 @@ export function createSegmentNode(seg: LiveSegment): Node {
       el.appendChild(em)
       return el
     }
+    case 'bold':
+    case 'italic':
+    case 'strikethrough':
+    case 'highlight':
+    case 'underline':
+    case 'superscript':
+    case 'subscript':
+    case 'keyboard':
+    case 'small':
     case 'code': {
-      const el = document.createElement('code')
-      el.textContent = seg.text
-      return el
-    }
-    case 'strikethrough': {
-      const el = document.createElement('del')
-      el.textContent = seg.text
-      return el
-    }
-    case 'link-text': {
-      const el = document.createElement('span')
-      el.className = 'live-link-text'
-      el.textContent = seg.text
-      return el
-    }
-    case 'link-url': {
-      const el = document.createElement('span')
-      el.className = 'live-link-url'
+      const el = createMarkElement(seg.kind, seg.color)
+      if (seg.token) el.className = `live-tok-${seg.token}`
       el.textContent = seg.text
       return el
     }
@@ -60,7 +78,12 @@ export function createSegmentNode(seg: LiveSegment): Node {
   }
 }
 
-export function renderLineElement(line: LiveLine, index: number, nodeFactory?: (seg: LiveSegment) => Node): HTMLElement {
+export function createSegmentNode(seg: LiveSegment): Node {
+  return wrapMarks(createBareSegmentNode(seg), seg)
+}
+
+/** El `div` de una línea con las clases de su bloque, todavía sin contenido. */
+export function createLineElement(line: LiveLine, index: number): HTMLElement {
   const div = document.createElement('div')
   div.className = 'live-line'
   div.dataset.line = String(index)
@@ -75,9 +98,15 @@ export function renderLineElement(line: LiveLine, index: number, nodeFactory?: (
     case 'unordered-list': div.classList.add('live-ul'); break
     case 'ordered-list': div.classList.add('live-ol'); break
   }
+  return div
+}
+
+export function renderLineElement(line: LiveLine, index: number, nodeFactory?: (seg: LiveSegment) => Node): HTMLElement {
+  const div = createLineElement(line, index)
 
   if (line.segments.length === 0) {
-    div.appendChild(document.createElement('br'))
+    // Una línea con solo espacios los enseña: el cursor tiene que poder andar por ellos.
+    div.appendChild(line.raw ? document.createTextNode(line.raw) : document.createElement('br'))
     return div
   }
 

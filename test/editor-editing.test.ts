@@ -407,7 +407,7 @@ describe('LiveEditor basic editing', () => {
     editor.setViewMode('hybrid')
 
     const line = lineElement(root, 0)
-    expect(line.querySelector('.live-citation')?.textContent).toBe('citas 2')
+    expect(line.querySelector('.live-citation')?.textContent).toBe('2 sources')
 
     line.appendChild(document.createTextNode('!'))
     root.dispatchEvent(new InputEvent('input', {
@@ -448,5 +448,106 @@ describe('LiveEditor basic editing', () => {
     }))
 
     expect(editor.getValue()).toBe('**bold**')
+  })
+})
+
+describe('LiveEditor typing (text first)', () => {
+  function type(root: HTMLElement, text: string) {
+    for (const char of text) {
+      const event = beforeInput(root, 'insertText', char)
+      expect(event.defaultPrevented).toBe(true)
+    }
+  }
+
+  it('applies typed text to the model without touching the DOM first', () => {
+    const { editor, root } = createEditor()
+    editor.setValue('Hola')
+    setCursor(root, 0, 4)
+    type(root, '   mundo')
+    expect(editor.getValue()).toBe('Hola   mundo')
+    expect(editor.getValue()).not.toContain('\u00a0')
+    expect(lineElement(root, 0).textContent).toBe('Hola   mundo')
+  })
+
+  it('normalizes non-breaking spaces left by native DOM input', () => {
+    const { editor, root } = createEditor()
+    editor.setValue('Hola')
+    lineElement(root, 0).textContent = 'Hola\u00a0 \u00a0'
+    root.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: ' ' }))
+    expect(editor.getValue()).toBe('Hola   ')
+  })
+
+  it('keeps non-breaking spaces that were already in the file', () => {
+    const { editor, root } = createEditor()
+    editor.setValue('a\u00a0b')
+    lineElement(root, 0).textContent = 'a\u00a0bc'
+    root.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: 'c' }))
+    expect(editor.getValue()).toBe('a\u00a0bc')
+  })
+
+  it('groups fast typing into one undo step', () => {
+    const { editor, root } = createEditor()
+    editor.setValue('x')
+    setCursor(root, 0, 1)
+    type(root, 'abc')
+    expect(editor.getValue()).toBe('xabc')
+    key(root, 'z', { ctrlKey: true })
+    expect(editor.getValue()).toBe('x')
+  })
+
+  it('continues lists on Enter and exits on an empty item', () => {
+    const { editor, root } = createEditor()
+    editor.setValue('- uno')
+    setCursor(root, 0, 5)
+    key(root, 'Enter')
+    expect(editor.getValue()).toBe('- uno\n- ')
+    type(root, 'dos')
+    expect(editor.getValue()).toBe('- uno\n- dos')
+    key(root, 'Enter')
+    key(root, 'Enter')
+    expect(editor.getValue()).toBe('- uno\n- dos\n')
+  })
+
+  it('auto-closes brackets and deletes an empty pair with Backspace', () => {
+    const { editor, root } = createEditor()
+    editor.setValue('ver ')
+    setCursor(root, 0, 4)
+    type(root, '(')
+    expect(editor.getValue()).toBe('ver ()')
+    key(root, 'Backspace')
+    expect(editor.getValue()).toBe('ver ')
+  })
+
+  it('wraps the selection when typing a Markdown marker', () => {
+    const { editor, root } = createEditor()
+    editor.setValue('hola mundo')
+    selectRange(root, 0, 0, 0, 4)
+    type(root, '*')
+    expect(editor.getValue()).toBe('*hola* mundo')
+  })
+
+  it('moves lines with Alt+Arrow and indents list items with Tab', () => {
+    const { editor, root } = createEditor()
+    editor.setValue('uno\ndos')
+    setCursor(root, 1, 1)
+    key(root, 'ArrowUp', { altKey: true })
+    expect(editor.getValue()).toBe('dos\nuno')
+
+    editor.setValue('- a\n- b')
+    setCursor(root, 1, 3)
+    key(root, 'Tab')
+    expect(editor.getValue()).toBe('- a\n  - b')
+    key(root, 'Tab', { shiftKey: true })
+    expect(editor.getValue()).toBe('- a\n- b')
+  })
+
+  it('pastes a URL over a selection as a link', () => {
+    const { editor, root } = createEditor()
+    editor.setValue('ver esto')
+    selectRange(root, 0, 4, 0, 8)
+    const paste = new Event('paste', { bubbles: true, cancelable: true }) as ClipboardEvent
+    Object.defineProperty(paste, 'clipboardData', { value: { getData: () => 'https://x.com' } })
+    root.dispatchEvent(paste)
+    expect(editor.getValue()).toBe('ver [esto](https://x.com)')
   })
 })

@@ -1,5 +1,7 @@
 import type { LiveSegment } from '../../types.js'
 
+const SIZE = /^\s*\d+(?:\s*x\s*\d+)?\s*$/
+
 export function createReferenceNode(segment: LiveSegment): HTMLElement | null {
   if (!segment.reference) return null
 
@@ -13,7 +15,10 @@ export function createReferenceNode(segment: LiveSegment): HTMLElement | null {
         : 'live-link-text'
   element.className = `live-reference ${roleClass}`
   if (segment.reference.embed) element.classList.add('live-embed-reference')
-  if (segment.reference.label && segment.kind === 'reference-target') {
+  // En `![[foto.png|100]]` lo que va tras la barra es su ancho, no su nombre.
+  const sized = segment.reference.embed && SIZE.test(segment.reference.label ?? '')
+  if (segment.kind === 'reference-label' && sized) element.classList.add('live-size-label')
+  if (segment.reference.label && segment.kind === 'reference-target' && !sized) {
     element.classList.add('has-label')
   }
   element.textContent = segment.text

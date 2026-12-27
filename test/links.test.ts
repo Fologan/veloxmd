@@ -274,7 +274,7 @@ function setup(lines: string[], handlers: LinkHandlers = {}, caret: LinkPosition
     insertText: (at, text) => inserted.push([at, text]),
   }
   const controller = new LinkController(host, handlers)
-  return { root, wrapper, controller, inserted, state }
+  return { root, wrapper, host, controller, inserted, state }
 }
 
 const at = (line: number, offset: number) => ({ clientX: offset * 10 + 3, clientY: line * 20 + 5 })
@@ -584,6 +584,16 @@ describe('LinkController: arrastrar y soltar', () => {
     drag(root.children[0], 'drop', transfer, at(0, 3))
     await vi.waitFor(() => expect(inserted).toEqual([[{ line: 0, offset: 3 }, '![[foto.png]]']]))
     expect(dropFiles).toHaveBeenCalledWith([file], { line: 0, offset: 3 })
+  })
+
+  it('sin dropFiles, los mete el editor en el punto donde caen', () => {
+    const file = new File(['x'], 'foto.png', { type: 'image/png' })
+    const { root, host, inserted } = setup(['uno'])
+    host.insertFiles = vi.fn(async () => {})
+    const drop = drag(root.children[0], 'drop', fakeTransfer({}, [file]), at(0, 3))
+    expect(drop.defaultPrevented).toBe(true)
+    expect(host.insertFiles).toHaveBeenCalledWith([file], { x: at(0, 3).clientX, y: at(0, 3).clientY })
+    expect(inserted).toEqual([])
   })
 
   it('dropFiles que devuelve null no inserta', async () => {

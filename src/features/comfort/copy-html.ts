@@ -7,11 +7,16 @@
 // - Encabezados, párrafos, negrita, cursiva, tachado, resaltado, código (en
 //   línea y en bloque), enlaces, imágenes, enlaces wiki (su texto visible),
 //   listas anidadas y de tareas, citas (y callouts), tablas y separadores.
+// - Una imagen que va dentro de la nota (`![pie][etiqueta]` con
+//   `[etiqueta]: data:…`) sale como `<img>` con sus datos; la línea que los
+//   define no se imprime.
 // - Empieza por `OWN_HTML` para que, al pegar de vuelta en Zafiro, se use el
 //   texto plano en vez de reconvertir el HTML.
 // =============================================================================
 
+import { definedReferences, parseReferenceDefinition, referenceKey } from '../../reference-definitions.js'
 import { OWN_HTML } from '../clipboard/html-to-markdown.js'
+import { isDataUrl } from '../images/payload.js'
 
 const CODE_FONT = "Consolas, 'Cascadia Code', 'Courier New', monospace"
 const STYLE = {
@@ -38,10 +43,21 @@ export function escapeHtml(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 }
 
+const NO_REFERENCES: ReadonlyMap<string, string> = new Map()
+/** Los enlaces definidos en el Markdown que se está convirtiendo: etiqueta → destino. */
+let references = NO_REFERENCES
+
+const definesData = (line: string): boolean => line.includes(']:') && isDataUrl(parseReferenceDefinition(line)?.target ?? '')
+
 /** HTML con formato para el portapapeles, con la marca `<!-- zafiro -->` delante. */
 export function markdownToClipboardHtml(markdown: string): string {
   const lines = markdown.replace(/\r\n?/g, '\n').replaceAll(PLACEHOLDER, '').split('\n')
-  return OWN_HTML + renderBlocks(withoutFrontmatter(lines))
+  references = definedReferences(lines)
+  try {
+    return OWN_HTML + renderBlocks(withoutFrontmatter(references.size ? lines.filter((line) => !definesData(line)) : lines))
+  } finally {
+    references = NO_REFERENCES
+  }
 }
 
 function withoutFrontmatter(lines: string[]): string[] {
@@ -236,6 +252,10 @@ export function renderInline(text: string): string {
     .replace(/\\([\\`*_{}[\]()#+\-.!|~=<>])/g, (_, char: string) => keep(escapeHtml(char)))
     .replace(/!\[\[([^[\]]+?)\]\]/g, (_, target: string) => keep(escapeHtml(wikiText(target))))
     .replace(/\[\[([^[\]]+?)\]\]/g, (_, target: string) => keep(escapeHtml(wikiText(target))))
+    .replace(/!\[([^\]]*)\]\[([^\]]*)\]/g, (all: string, alt: string, label: string) => {
+      const src = references.get(referenceKey(label || alt))
+      return src === undefined ? all : keep(`<img src="${escapeHtml(src)}" alt="${escapeHtml(alt)}">`)
+    })
     .replace(/!\[([^\]]*)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g, (_, alt: string, src: string) =>
       keep(`<img src="${escapeHtml(src)}" alt="${escapeHtml(alt)}">`),
     )

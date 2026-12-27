@@ -4,19 +4,21 @@
 // =============================================================================
 
 import { parseInline } from './inline-engine.js'
+import { targetStamp } from './reference-definitions.js'
 import type { LiveSegment } from './types.js'
 
 const LIMIT = 20000
-const NONE: ReadonlySet<string> = new Set()
+const NONE: ReadonlyMap<string, string> = new Map()
 
 let paragraphs = new Map<string, LiveSegment[][]>()
-let references: ReadonlySet<string> = NONE
+let references: ReadonlyMap<string, string> = NONE
 let referencesKey = ''
 
-/** Etiquetas de enlace definidas en la nota que se analiza a continuación. */
-export function useReferences(next: ReadonlySet<string>): void {
+/** Enlaces definidos en la nota que se analiza a continuación: etiqueta (en minúsculas) → destino. */
+export function useReferences(next: ReadonlyMap<string, string>): void {
   if (next === references) return
-  const key = next.size === 0 ? '' : [...next].sort().join('\n')
+  // Una imagen por referencia se dibuja con su destino: si cambia, lo analizado ya no vale.
+  const key = next.size === 0 ? '' : [...next].map(([label, target]) => `${label}\u0000${targetStamp(target)}`).sort().join('\n')
   if (key === referencesKey) {
     references = next
     return

@@ -6,13 +6,39 @@
 //
 // La excepción son los adornos (`contenteditable="false"`): una vista previa o
 // una flecha no ocupan ningún carácter, y un distintivo que sustituye texto
-// (citas) ocupa los de su `data-raw`.
+// ocupa los del texto que sustituye: el de su `data-raw` (citas) o, si es
+// largo (los datos de una imagen incrustada), el que guarda `setOrnamentText`.
 // =============================================================================
 
+/** El texto que sustituye cada adorno, fuera del DOM: puede medir megas. */
+const ornamentTexts = new WeakMap<Node, string>()
+
+/** `element` es un adorno que sustituye a `text`: ocupa sus caracteres sin llevarlos en el DOM. */
+export function setOrnamentText(element: HTMLElement, text: string): void {
+  ornamentTexts.set(element, text)
+}
+
+/** El texto que sustituye un adorno (`''` si solo adorna). */
+export function ornamentText(node: HTMLElement): string {
+  return ornamentTexts.get(node) ?? node.dataset.raw ?? ''
+}
+
 /** Caracteres del modelo que ocupa un adorno, o `null` si el nodo es texto normal. */
-function ornamentLength(node: Node): number | null {
+export function ornamentLength(node: Node): number | null {
   if (!(node instanceof HTMLElement) || node.contentEditable !== 'false') return null
-  return node.dataset.raw?.length ?? 0
+  return ornamentText(node).length
+}
+
+/** El Markdown que representa un trozo del DOM: los adornos no cuentan, salvo los que sustituyen texto. */
+export function modelText(container: Node): string {
+  let text = ''
+  for (const node of container.childNodes) {
+    if (node.nodeType === Node.TEXT_NODE) text += node.textContent || ''
+    else if (!(node instanceof HTMLElement)) continue
+    else if (node.contentEditable === 'false') text += ornamentText(node)
+    else text += node.tagName === 'BR' ? '\n' : modelText(node)
+  }
+  return text
 }
 
 function modelLength(node: Node): number {

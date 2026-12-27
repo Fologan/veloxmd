@@ -4,6 +4,7 @@
 // como enlace. Lo copiado del propio editor vuelve igual.
 // =============================================================================
 
+import { splitDefinitions } from '../images/embedded.js'
 import { IMAGE_EXTENSIONS } from '../images/size.js'
 import { htmlToMarkdown, OWN_HTML, shouldConvertHtml } from './html-to-markdown.js'
 
@@ -17,12 +18,18 @@ function decoded(url: string): string {
   }
 }
 
+/** ¿Es `markdown` el mismo `plain` con los datos de sus imágenes incrustadas detrás? */
+function carriesImages(markdown: string, plain: string): boolean {
+  return markdown.length > plain.length && markdown.startsWith(plain) && splitDefinitions(markdown).body === plain
+}
+
 /** El texto que hay que insertar. `convertHtml: false` deja el texto plano. */
 export function transferText(data: TransferData, { convertHtml = true } = {}): string {
   const plain = data.getData('text/plain')
   const html = data.getData('text/html')
-  if (plain && html.includes(OWN_HTML)) return plain
   const markdown = data.getData('text/markdown')
+  // Lo copiado del propio editor vuelve tal cual; si usa imágenes que van dentro de la nota, con sus datos detrás.
+  if (plain && html.includes(OWN_HTML)) return carriesImages(markdown, plain) ? markdown : plain
   if (markdown) return markdown
   if (html) return (convertHtml && shouldConvertHtml(html, plain) && htmlToMarkdown(html)) || plain
   // `text/uri-list`: una dirección por línea; las que empiezan por `#` son comentarios.

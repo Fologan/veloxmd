@@ -1,4 +1,5 @@
 import type { RenderHooks } from '../../render-hooks.js'
+import { htmlPageBlocks } from '../html/index.js'
 import type { VisualBlockFeature } from './types.js'
 
 const DEFAULT_LANGUAGES = ['mermaid', 'html'] as const
@@ -17,7 +18,8 @@ export function hostVisualBlocks(hooks: RenderHooks | undefined): VisualBlockFea
       return typeof cleanup === 'function' ? { destroy: cleanup as () => void } : undefined
     },
   })
-  const { renderMath, renderBlock } = hooks ?? {}
+  const { renderMath, renderBlock, htmlPages } = hooks ?? {}
+  if (htmlPages) features.push(htmlPageBlocks(htmlPages))
   if (renderMath) {
     add('math', (surface, content, source) => {
       // El contenido puede empezar o acabar en las propias líneas de los `$$`.

@@ -2,6 +2,7 @@ import { docOf, selectionOf, winOf } from '../../dom-env.js'
 import { boardFeature } from '../board/index.js'
 import { chartFeature } from '../chart/index.js'
 import { languageName } from '../code/index.js'
+import { drawsAsPage, HTML_PAGE } from '../html/index.js'
 import { DEFAULT_RENDER_LABELS, type RenderLabels } from '../../render-hooks.js'
 import type { LiveLine } from '../../types.js'
 import type {
@@ -45,7 +46,9 @@ function drawnBlocks(parsed: readonly LiveLine[], features: Features): VisualBlo
     if (html) while (parsed[end + 1]?.blockType === 'html-block') end += 1
     else while (end < parsed.length && parsed[end].blockType !== 'code-block-close') end += 1
     if (end >= parsed.length) break
-    const id = html ? 'html' : lang === 'math' ? 'math' : languageName(lang)
+    // Un ```html es una página si se dibujan; el HTML suelto en la nota, no.
+    const page = !html && features.has(HTML_PAGE) && drawsAsPage(lang ?? '')
+    const id = html ? 'html' : lang === 'math' ? 'math' : page ? HTML_PAGE : languageName(lang)
     if (features.has(id)) {
       const raws = parsed.slice(start, end + 1).map(line => line.raw)
       blocks.push({
@@ -272,6 +275,8 @@ export class VisualBlockController {
       editSource.textContent = feature.plain ? '</>' : this.labels.editBlock
       editSource.title = this.labels.editBlock
       editSource.setAttribute('aria-label', this.labels.editBlock)
+      // Sin esto, pulsarlo se lleva el cursor, el bloque se abre a mitad del clic y el foco se pierde.
+      editSource.addEventListener('mousedown', event => event.preventDefault())
       editSource.addEventListener('click', () => this.revealSource(root, source.startLine))
       controls.appendChild(editSource)
       wrapper.appendChild(controls)

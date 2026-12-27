@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.3.0
+
+A note can now travel as a single picture.
+
+### Added
+
+- **Notes in a PNG**: `writeNotePng` saves a note and its images in one ordinary PNG. The images are its pixels, at full size, and the Markdown travels inside as readable text. `readNotePng` opens it again, and `hasNotePng` says if a picture carries a note.
+- **Smaller PNGs, on your terms**: nothing is compressed unless you ask. `prepareNotePng` tells the weight and shows a before/after sample of any `quality` or `maxSide` before writing.
+- **HTML blocks** (`hooks.htmlPages`): a ```` ```html ```` block is drawn as a page, with its CSS and JavaScript, while reading. Each one is isolated: no internet, no access to the note or the app. Endless loops are stopped, links ask first, and a whole note can be blocked.
+- **Images inside the note**: `saveAttachment` can return `{ embed: file }` to keep the picture in the Markdown itself. The editor draws it and folds its data away.
+- `visibleText`, `htmlFences`, `awakePages` and `pagePicture`.
+
+### Changed
+
+- An editor created with `value` and `viewMode` draws the note once instead of twice, so long notes open sooner.
+- Completion and spelling menus are no longer cut off by what surrounds the note.
+- The caret stays clear of bars placed over the note: set `scroll-padding` on the scrolling element.
+
+### Fixed
+
+- Column alignment in tables was ignored in the read-only view.
+- The toolbar's "⋯" button never showed up, and Escape did not close its menus.
+
 ## 0.2.0
 
 The editor was rebuilt around one idea: write like in a good notes app, and see the result on the same line.

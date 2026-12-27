@@ -10,6 +10,7 @@
 // =============================================================================
 
 import { visibleTop } from '../../caret-scroll.js'
+import { ornamentLength } from '../../cursor.js'
 import { canHighlight, docOf, paintHighlight, rangeBetween, winOf } from '../../dom-env.js'
 import { lineElement } from '../../line-index.js'
 import {
@@ -90,29 +91,39 @@ const REFRESH_DELAY_MS = 40
 
 const comparePositions = (a: SearchPosition, b: SearchPosition) => a.line - b.line || a.offset - b.offset
 
-/** Nodos de texto editables de una línea (salta los widgets `contenteditable="false"`). */
-function editableTextNodes(lineEl: Element): Text[] {
-  const nodes: Text[] = []
+/** Un trozo de una línea pintada: un nodo de texto, o un adorno que ocupa `length` letras del modelo sin tenerlas. */
+interface LinePiece {
+  node: Text | null
+  length: number
+}
+
+/** Los trozos de una línea, en orden: sus nodos de texto y los adornos que sustituyen texto (los demás widgets `contenteditable="false"` no cuentan). */
+function linePieces(lineEl: Element): LinePiece[] {
+  const pieces: LinePiece[] = []
   const walk = (node: Node) => {
     for (const child of node.childNodes) {
-      if (child.nodeType === Node.TEXT_NODE) nodes.push(child as Text)
-      else if (child instanceof Element && child.getAttribute('contenteditable') !== 'false') walk(child)
+      if (child.nodeType === Node.TEXT_NODE) pieces.push({ node: child as Text, length: (child as Text).data.length })
+      else if (!(child instanceof Element)) continue
+      else if (child.getAttribute('contenteditable') !== 'false') walk(child)
+      else if (ornamentLength(child)) pieces.push({ node: null, length: ornamentLength(child) ?? 0 })
     }
   }
   walk(lineEl)
-  return nodes
+  return pieces
 }
 
-function pointIn(nodes: Text[], target: number): { node: Text; offset: number } | null {
+function pointIn(pieces: LinePiece[], target: number): { node: Text; offset: number } | null {
   let remaining = target
-  for (const node of nodes) {
-    if (remaining <= node.data.length) return { node, offset: remaining }
-    remaining -= node.data.length
+  for (const { node, length } of pieces) {
+    if (node && remaining <= length) return { node, offset: remaining }
+    remaining -= length
+    // Dentro de un adorno no hay dónde poner un punto.
+    if (remaining < 0) return null
   }
   return null
 }
 
-function rangeIn(nodes: Text[], match: SearchMatch): Range | null {
+function rangeIn(nodes: LinePiece[], match: SearchMatch): Range | null {
   const start = pointIn(nodes, match.from)
   const end = pointIn(nodes, match.to)
   if (!start || !end) return null
@@ -475,7 +486,7 @@ export class SearchController {
   private paint(): void {
     if (!canHighlight(this.host.root)) return
     const lines = this.host.getLines()
-    const lineNodes = new Map<number, Text[] | null>()
+    const lineNodes = new Map<number, LinePiece[] | null>()
     const all: Range[] = []
     let current: Range | null = null
     this.matches.forEach((match, index) => {
@@ -491,11 +502,16 @@ export class SearchController {
   }
 
   /** Los nodos de texto de la línea, solo si su texto coincide con el modelo (modo source). */
-  private lineTextNodes(line: number, lineText: string): Text[] | null {
+  private lineTextNodes(line: number, lineText: string): LinePiece[] | null {
     const lineEl = lineElement(this.host.root, line)
     if (!lineEl) return null
-    const nodes = editableTextNodes(lineEl)
-    return nodes.map((node) => node.data).join('') === lineText ? nodes : null
+    const pieces = linePieces(lineEl)
+    let at = 0
+    for (const { node, length } of pieces) {
+      if (node && lineText.slice(at, at + length) !== node.data) return null
+      at += length
+    }
+    return at === lineText.length ? pieces : null
   }
 
   private clearHighlights(): void {

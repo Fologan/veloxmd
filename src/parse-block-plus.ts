@@ -12,6 +12,7 @@ import { highlightLine, languageName, type CodeState } from './features/code/ind
 import { createTableParseState, isTableBlockType, parseTableDocumentLine } from './features/tables/index.js'
 import { lineDiff } from './history.js'
 import { inlineSegments, paragraphSegments, useReferences } from './inline-cache.js'
+import { definedReferences, mayDefineReference, referenceDefinitionParts, sameReferences } from './reference-definitions.js'
 
 const FENCE = /^(\s*)(`{3,}|~{3,})(.*)$/
 const FRONTMATTER_END = /^(?:---|\.\.\.)\s*$/
@@ -23,7 +24,6 @@ const TASK = /^(\s*)((?:[-*+]|\d{1,9}[.)])[ \t]+)\[([^\]\s]| )\]([ \t]+|$)(.*)$/
 const BULLET = /^(\s*)([-*+][ \t]+)(.*)$/
 const ORDERED = /^(\s*)(\d{1,9}[.)][ \t]+)(.*)$/
 const FOOTNOTE = /^(\[\^)([^\]\s]+)(\]:\s*)(.*)$/
-const REFERENCE = /^(\s{0,3}\[)([^\]^][^\]]*)(\]:\s*)(\S.*)$/
 const HTML_BLOCK = /^\s{0,3}<\/?(?:address|article|aside|audio|base|blockquote|body|canvas|center|col|colgroup|dd|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|nav|ol|optgroup|option|p|picture|pre|script|section|source|style|svg|table|tbody|td|textarea|tfoot|th|thead|title|tr|ul|video)(?:\s|\/?>|$)/i
 /** Tras un párrafo, cuatro espacios son su continuación; tras esto, código. */
 const BEFORE_INDENTED_CODE: ReadonlySet<LiveLine['blockType']> = new Set(['empty', 'code-indented', 'heading', 'alt-heading-marker', 'horizontal-rule', 'code-block-close', 'frontmatter-close'] as const)
@@ -61,15 +61,15 @@ export class DocumentParser {
   private result: LiveLine[] = []
   private checkpoints: Checkpoint[] = []
   private unclosed: number[] = []
-  private references: ReadonlySet<string> = new Set()
+  private references: ReadonlyMap<string, string> = new Map()
 
   parse(lines: string[]): LiveLine[] {
     const diff = lineDiff(this.lines, lines)
     if (!diff && this.result.length === lines.length) return this.result
     const { at, removed, inserted } = diff ?? { at: 0, removed: this.lines, inserted: lines }
-    const touchesReferences = removed.some(definesReference) || inserted.some(definesReference)
+    const touchesReferences = removed.some(mayDefineReference) || inserted.some(mayDefineReference)
     const references = touchesReferences ? definedReferences(lines) : this.references
-    const reusable = this.result.length > 0 && sameSet(references, this.references)
+    const reusable = this.result.length > 0 && sameReferences(references, this.references)
     this.references = reusable ? this.references : references
     useReferences(this.references)
 
@@ -100,25 +100,6 @@ export class DocumentParser {
 
 /** Estado de la lista abierta al empezar una línea tras otra en blanco; `undefined` si ahí no se puede retomar. */
 type Checkpoint = number | undefined
-
-const definesReference = (raw: string) => raw.includes(']:')
-
-function definedReferences(lines: readonly string[]): Set<string> {
-  const found = new Set<string>()
-  for (const raw of lines) {
-    if (!definesReference(raw)) continue
-    const match = REFERENCE.exec(raw)
-    if (match) found.add(match[2].trim().toLowerCase())
-  }
-  return found
-}
-
-function sameSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
-  if (a === b) return true
-  if (a.size !== b.size) return false
-  for (const value of a) if (!b.has(value)) return false
-  return true
-}
 
 class BlockParser {
   /** Dónde se abrió algo (`$$`, `%%`, `<!--`, `---`) que no se cierra: lo que se escriba detrás puede cerrarlo. */
@@ -257,16 +238,16 @@ class BlockParser {
       ], footnote[4], 'open')
       return
     }
-    const reference = REFERENCE.exec(raw)
+    const reference = referenceDefinitionParts(raw)
     if (reference) {
       // Todo a la vista: sin sus corchetes no se sabría qué define.
       this.push({
         raw, blockType: 'paragraph',
         segments: [
-          { text: reference[1], kind: 'text' },
-          { text: reference[2], kind: 'ref-link-label' },
-          { text: reference[3], kind: 'text' },
-          { text: reference[4], kind: 'link-url' },
+          { text: reference[0], kind: 'text' },
+          { text: reference[1], kind: 'ref-link-label' },
+          { text: reference[2], kind: 'text' },
+          { text: reference[3], kind: 'link-url' },
         ],
       })
       return

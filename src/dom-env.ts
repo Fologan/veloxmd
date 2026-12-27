@@ -42,6 +42,16 @@ export function caretFromPoint(node: Node, x: number, y: number): { node: Node; 
   return position ? { node: position.offsetNode, offset: position.offset } : null
 }
 
+/**
+ * Pone `menu` (en `position: fixed`) por encima de toda la página. Dentro del texto
+ * lo recortarían o lo taparían los contenedores y las barras del anfitrión.
+ */
+export function raiseMenu(menu: HTMLElement): void {
+  if (typeof menu.showPopover !== 'function') return
+  menu.popover = 'manual'
+  menu.showPopover()
+}
+
 const styled = new WeakMap<Document, Set<string>>()
 
 /** Pone una hoja de estilos (una sola vez) en el documento de `node`. */

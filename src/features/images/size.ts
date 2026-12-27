@@ -5,6 +5,8 @@
 //   `![[foto.png|300x200]]`: el tamaño va tras la última `|` del wikilink.
 // - `![alt](url)`, `![alt|300](url)`, `![300](url)`: el tamaño va al final del
 //   texto alternativo.
+// - `![alt][etiqueta]`, `![etiqueta][]`: la imagen está en `[etiqueta]: destino`,
+//   en otra línea de la nota; aquí solo se sabe su etiqueta.
 // Todo es puro: columnas dentro de una línea de texto.
 // =============================================================================
 
@@ -14,11 +16,11 @@ export interface TextRange {
 }
 
 export interface ImageRef {
-  kind: 'wikilink' | 'markdown'
+  kind: 'wikilink' | 'markdown' | 'reference'
   /** Tramo de toda la imagen en la línea (`!` incluido). */
   from: number
   to: number
-  /** Ruta tal como está escrita (sin `<>`). */
+  /** Ruta tal como está escrita (sin `<>`); en una imagen por referencia, su etiqueta. */
   src: string
   /** Texto alternativo sin el tamaño. */
   alt: string
@@ -126,9 +128,34 @@ function bracketEnd(line: string, open: number): number {
   return -1
 }
 
+/** `![alt][etiqueta]` o `![etiqueta][]`, con el `]` del texto alternativo en `altEnd`. */
+function parseReference(line: string, at: number, altEnd: number): ImageRef | null {
+  const close = line.indexOf(']', altEnd + 2)
+  if (close === -1 || line[altEnd + 2] === '[') return null
+  const labelFrom = at + 2
+  const label = line.slice(labelFrom, altEnd)
+  const name = line.slice(altEnd + 2, close)
+  if (!name.trim() && !label.trim()) return null
+  const { alt, width, height } = splitLabel(label)
+  return {
+    kind: 'reference',
+    from: at,
+    to: close + 1,
+    src: name.trim() ? name : label,
+    alt,
+    width,
+    height,
+    srcRange: name.trim() ? { from: altEnd + 2, to: close } : { from: labelFrom, to: altEnd },
+    altRange: { from: labelFrom, to: labelFrom + alt.length },
+    labelRange: { from: labelFrom, to: altEnd },
+  }
+}
+
 function parseMarkdown(line: string, at: number): ImageRef | null {
   const altEnd = bracketEnd(line, at + 1)
-  if (altEnd === -1 || line[altEnd + 1] !== '(') return null
+  if (altEnd === -1) return null
+  if (line[altEnd + 1] === '[') return parseReference(line, at, altEnd)
+  if (line[altEnd + 1] !== '(') return null
   let i = altEnd + 2
   while (line[i] === ' ') i++
   let srcFrom: number

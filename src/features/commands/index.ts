@@ -83,6 +83,8 @@ const LIST = [
   ['editor:insert-embed', 'Insertar incrustación', 'Insert embed'],
   ['editor:insert-image', 'Insertar imagen', 'Insert image'],
   ['editor:attach-file', 'Insertar adjunto…', 'Insert attachment…'],
+  ['editor:embed-images', 'Meter las imágenes en la nota', 'Store images inside the note'],
+  ['editor:extract-images', 'Sacar las imágenes a archivos', 'Save embedded images as files'],
   ['editor:insert-tag', 'Insertar etiqueta', 'Insert tag'],
   ['editor:insert-table', 'Insertar tabla', 'Insert table'],
   ['editor:insert-codeblock', 'Insertar bloque de código', 'Insert code block', 'Ctrl+Mayús+K'],

@@ -41,6 +41,7 @@ export { DocumentParser, parseLiveDocumentPlus } from './parse-block-plus.js'
 // Inline parsers
 export { parseLiveInline } from './parse-inline.js'
 export { parseLiveInlinePlus } from './parse-inline-plus.js'
+export { visibleText } from './inline-cache.js'
 
 // Renderers
 export { createSegmentNode, renderLineElement } from './render.js'
@@ -119,4 +120,7 @@ export type { TextEdit, TextState } from './features/typing/index.js'
 export * from './features/links/index.js'
 export * from './features/context-menu/index.js'
 export * from './features/images/index.js'
+export * from './features/note-png/index.js'
+export { awakePages, htmlFences, pagePicture } from './features/html/index.js'
+export type { HtmlFence, HtmlPageOptions, PagePictureOptions } from './features/html/index.js'
 export * from './features/comfort/index.js'

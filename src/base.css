@@ -1,0 +1,955 @@
+/* =========================================================================
+   VeloxMD — In-place Markdown Editor Styles
+   The text formats itself. No split view. Just write.
+
+   CSS variables use the --veloxmd- prefix to avoid collisions.
+   Override them on your container or :root to customize the theme.
+   ========================================================================= */
+
+/* Light theme (default) */
+:root {
+  --veloxmd-bg: #ffffff;
+  --veloxmd-surface: #f6f8fa;
+  --veloxmd-surface-2: #eef1f5;
+  /* Fondo opaco y letra de menús y paneles flotantes. */
+  --veloxmd-popup-bg: #ffffff;
+  --veloxmd-ui-font: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --veloxmd-border: #d1d9e0;
+  --veloxmd-border-bright: #b8c0cc;
+  --veloxmd-text: #1f2328;
+  --veloxmd-text-bright: #000000;
+  --veloxmd-text-muted: #636c76;
+  --veloxmd-syntax: #a0a8b4;
+  --veloxmd-accent: #0969da;
+  --veloxmd-green: #1a7f37;
+  --veloxmd-purple: #8250df;
+  --veloxmd-red: #cf222e;
+  --veloxmd-orange: #bc4c00;
+
+  /* Details */
+  --veloxmd-details-tag-color: var(--veloxmd-text-muted);
+  --veloxmd-details-tag-opacity: 0.7;
+  --veloxmd-details-summary-color: var(--veloxmd-accent);
+  --veloxmd-details-summary-weight: 600;
+  --veloxmd-details-toggle-opacity: 0.7;
+  --veloxmd-details-content-border: var(--veloxmd-accent);
+  --veloxmd-details-content-opacity: 0.9;
+
+  /* Table (rendered) */
+  --veloxmd-table-header-bg: var(--veloxmd-surface-2);
+  --veloxmd-table-header-color: var(--veloxmd-text-bright);
+  --veloxmd-table-border: var(--veloxmd-border);
+  --veloxmd-table-row-even: var(--veloxmd-surface);
+  --veloxmd-table-row-hover: rgba(9, 105, 218, 0.06);
+
+  /* Toolbar */
+  --veloxmd-toolbar-bg: #ffffff;
+  --veloxmd-toolbar-border: #e1e4e8;
+  --veloxmd-toolbar-text: #24292e;
+  --veloxmd-toolbar-button-hover: #f0f1f3;
+  --veloxmd-toolbar-button-active: #e1e4e8;
+  --veloxmd-toolbar-separator: #d1d5da;
+  --veloxmd-toolbar-radius: 6px;
+  --veloxmd-toolbar-dropdown-bg: #ffffff;
+  --veloxmd-toolbar-dropdown-shadow: 0 2px 8px rgba(0,0,0,0.12);
+}
+
+/* Dark theme — add [data-theme="dark"] to any ancestor or :root */
+[data-theme="dark"] {
+  --veloxmd-popup-bg: #161b26;
+  --veloxmd-bg: #0a0e17;
+  --veloxmd-surface: #0d1117;
+  --veloxmd-surface-2: #161b22;
+  --veloxmd-border: #21262d;
+  --veloxmd-border-bright: #30363d;
+  --veloxmd-text: #c9d1d9;
+  --veloxmd-text-bright: #e6edf3;
+  --veloxmd-text-muted: #7d8590;
+  --veloxmd-syntax: #484f58;
+  --veloxmd-accent: #58a6ff;
+  --veloxmd-green: #3fb950;
+  --veloxmd-purple: #d2a8ff;
+  --veloxmd-red: #ff7b72;
+  --veloxmd-orange: #ffa657;
+
+  /* Details */
+  --veloxmd-details-tag-color: var(--veloxmd-text-muted);
+  --veloxmd-details-tag-opacity: 0.7;
+  --veloxmd-details-summary-color: var(--veloxmd-accent);
+  --veloxmd-details-summary-weight: 600;
+  --veloxmd-details-toggle-opacity: 0.7;
+  --veloxmd-details-content-border: var(--veloxmd-accent);
+  --veloxmd-details-content-opacity: 0.9;
+
+  /* Table (rendered) */
+  --veloxmd-table-header-bg: var(--veloxmd-surface-2);
+  --veloxmd-table-header-color: var(--veloxmd-text-bright);
+  --veloxmd-table-border: var(--veloxmd-border);
+  --veloxmd-table-row-even: var(--veloxmd-surface);
+  --veloxmd-table-row-hover: rgba(88, 166, 255, 0.06);
+
+  /* Toolbar */
+  --veloxmd-toolbar-bg: #1e1e1e;
+  --veloxmd-toolbar-border: #333333;
+  --veloxmd-toolbar-text: #d4d4d4;
+  --veloxmd-toolbar-button-hover: #2a2a2a;
+  --veloxmd-toolbar-button-active: #333333;
+  --veloxmd-toolbar-separator: #444444;
+  --veloxmd-toolbar-dropdown-bg: #252525;
+  --veloxmd-toolbar-dropdown-shadow: 0 2px 8px rgba(0,0,0,0.3);
+}
+
+/* ---- Live Editor ---- */
+
+.live-editor {
+  outline: none;
+  font-size: 16px;
+  line-height: 1.85;
+  color: var(--veloxmd-text);
+  caret-color: var(--veloxmd-accent);
+  min-height: 300px;
+}
+
+.live-editor:empty::before {
+  content: attr(data-placeholder);
+  color: var(--veloxmd-text-muted);
+  pointer-events: none;
+  opacity: 0.6;
+}
+
+/* ---- Lines ---- */
+
+/* Notas muy largas: solo se maqueta y se pinta lo que está cerca de la vista. El margen
+   negativo deja sitio dentro del trozo a lo que las líneas pintan a su izquierda. */
+.live-chunk {
+  position: relative;
+  margin-inline-start: -3em;
+  padding-inline-start: 3em;
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto calc(var(--veloxmd-chunk-lines, 100) * 1lh);
+}
+
+.live-line {
+  position: relative;
+  min-height: 1.85em;
+  padding: 0 2px;
+  border-radius: 3px;
+  contain: layout style;
+  /* Como un bloc de notas: cada espacio ocupa su sitio (también al final de
+     la línea, para que el cursor avance) y las líneas largas se parten. */
+  white-space: break-spaces;
+  overflow-wrap: break-word;
+}
+
+/* Los widgets incrustados (gráficas, tableros) maquetan con espacios normales. */
+.live-line [contenteditable="false"] {
+  white-space: normal;
+}
+
+.live-line.focused {
+  background: rgba(88, 166, 255, 0.03);
+}
+
+/* ---- Syntax markers ---- */
+/* Markers are always present, always editable, but dim.
+   They "activate" (brighten) when the cursor is on their line. */
+
+.live-line .syntax {
+  color: var(--veloxmd-text-muted);
+  opacity: 0.7;
+  font-weight: normal;
+  font-style: normal;
+  text-decoration: none;
+}
+
+.live-line.focused .syntax {
+  opacity: 0.85;
+}
+
+/* ---- Hybrid mode — visibility only ---- */
+
+.hybrid-mode .live-line .syntax {
+  display: inline;
+  white-space: pre;
+}
+
+.hybrid-mode .live-line:not(.focused) .syntax {
+  display: none;
+}
+
+/* El Markdown de la valla y de la regla sigue ocupando su sitio (ver blocks.css) */
+.hybrid-mode .live-code-fence .syntax,
+.hybrid-mode .live-code-line .syntax,
+.hybrid-mode .live-hr .syntax {
+  display: inline !important;
+  white-space: pre;
+}
+
+/* Tables are a separate presentation mode in Source, Hybrid, and Static. */
+.hybrid-mode .live-table-separator .syntax {
+  display: inline !important;
+  width: auto !important;
+  opacity: 0.3;
+  white-space: pre;
+}
+
+.hybrid-mode .live-table-separator.focused .syntax {
+  opacity: 0.6;
+}
+
+/* ---- Headings ---- */
+
+.live-h1 {
+  font-size: 2em;
+  font-weight: 700;
+  color: var(--veloxmd-text-bright);
+  padding-bottom: 6px;
+  margin-bottom: 2px;
+  border-bottom: 2px solid var(--veloxmd-accent);
+}
+.live-h2 {
+  font-size: 1.5em;
+  font-weight: 700;
+  color: var(--veloxmd-text-bright);
+  padding-bottom: 4px;
+  margin-bottom: 2px;
+  border-bottom: 1px solid var(--veloxmd-border);
+}
+.live-h3 {
+  font-size: 1.25em;
+  font-weight: 700;
+  color: var(--veloxmd-accent);
+}
+.live-h4 { font-size: 1.1em; font-weight: 600; color: var(--veloxmd-text-bright); }
+.live-h5 { font-size: 1em; font-weight: 600; color: var(--veloxmd-text-bright); }
+.live-h6 { font-size: 0.95em; font-weight: 600; color: var(--veloxmd-text-muted); }
+
+/* Heading syntax markers */
+.live-h1 .syntax,
+.live-h2 .syntax,
+.live-h3 .syntax {
+  font-size: 0.75em;
+  vertical-align: middle;
+}
+
+/* ---- Inline formatting ---- */
+
+.live-line strong,
+.veloxmd-table strong {
+  color: var(--veloxmd-text-bright);
+  font-weight: 700;
+}
+
+.live-line em,
+.veloxmd-table em {
+  color: var(--veloxmd-purple);
+}
+
+.live-line strong em,
+.veloxmd-table strong em {
+  color: var(--veloxmd-purple);
+}
+
+.live-line code,
+.veloxmd-table code {
+  font-family: 'Cascadia Code', 'Fira Code', 'JetBrains Mono', 'SF Mono', Consolas, monospace;
+  font-size: 0.88em;
+  background: var(--veloxmd-surface-2);
+  color: var(--veloxmd-red);
+  padding: 1px 5px;
+  border-radius: 3px;
+  border: 1px solid var(--veloxmd-border);
+}
+
+.live-line del,
+.veloxmd-table del {
+  color: var(--veloxmd-text-muted);
+  text-decoration: line-through;
+}
+
+.live-line .live-citation,
+.veloxmd-table .live-citation {
+  display: inline-flex;
+  align-items: center;
+  margin-inline-start: 0.35em;
+  padding: 0 0.38em;
+  border: 1px solid var(--veloxmd-border-bright);
+  border-radius: 999px;
+  background: var(--veloxmd-surface-2);
+  color: var(--veloxmd-text-muted);
+  font-size: 0.68em;
+  font-weight: 650;
+  line-height: 1.35;
+  vertical-align: super;
+  white-space: nowrap;
+}
+
+.live-citation-source {
+  display: inline;
+  padding: 0.08em 0.32em;
+  border: 1px solid var(--veloxmd-border-bright);
+  border-radius: 4px;
+  background: var(--veloxmd-surface-2);
+  color: var(--veloxmd-text-muted);
+  font-family: 'Cascadia Code', 'Fira Code', 'JetBrains Mono', 'SF Mono', Consolas, monospace;
+  font-size: 0.82em;
+  line-height: 1.45;
+  white-space: break-spaces;
+}
+
+.live-link-text {
+  color: var(--veloxmd-accent);
+  text-decoration: underline;
+  text-decoration-color: rgba(88, 166, 255, 0.3);
+  text-underline-offset: 2px;
+}
+
+.live-link-url {
+  color: var(--veloxmd-text-muted);
+  font-size: 0.85em;
+  opacity: 0.6;
+}
+
+/* ---- Blockquote ---- */
+
+.live-blockquote {
+  border-inline-start: 3px solid var(--veloxmd-green);
+  padding-inline-start: 16px;
+  color: var(--veloxmd-text-muted);
+}
+
+.live-blockquote .syntax {
+  color: var(--veloxmd-green);
+  opacity: 0.4;
+}
+
+/* ---- Lists ---- */
+
+.source-mode :is(.live-ul, .live-ol, .live-task) {
+  padding-inline-start: 8px;
+}
+
+/* ---- Code blocks ---- */
+
+.live-code-fence {
+  font-family: 'Cascadia Code', 'Fira Code', 'JetBrains Mono', monospace;
+  font-size: 0.85em;
+  color: var(--veloxmd-syntax);
+  opacity: 0.5;
+  padding: 2px 4px;
+}
+
+.live-code-line {
+  font-family: 'Cascadia Code', 'Fira Code', 'JetBrains Mono', monospace;
+  font-size: 0.88em;
+  background: var(--veloxmd-surface);
+  color: var(--veloxmd-text);
+  padding: 0 12px;
+  margin-inline-start: 4px;
+  border-inline-start: 2px solid var(--veloxmd-border-bright);
+}
+
+.live-code-line code {
+  background: none;
+  border: none;
+  padding: 0;
+  color: inherit;
+  font-size: inherit;
+}
+
+/* ---- Horizontal rule ---- */
+
+.live-hr {
+  color: var(--veloxmd-syntax);
+  opacity: 0.3;
+  text-align: center;
+  position: relative;
+}
+
+.live-hr::after {
+  content: '';
+  display: block;
+  position: absolute;
+  inset-inline-start: 0;
+  inset-inline-end: 0;
+  top: 50%;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, var(--veloxmd-accent) 20%, var(--veloxmd-accent) 80%, transparent);
+  opacity: 0.25;
+  pointer-events: none;
+}
+
+/* ---- Tables ---- */
+
+.live-table-header,
+.live-table-separator,
+.live-table-row {
+  font-family: var(--veloxmd-table-font, 'Cascadia Code', 'Fira Code', 'JetBrains Mono', 'SF Mono', Consolas, monospace);
+  font-style: normal;
+  font-weight: 400;
+  font-variant-ligatures: none;
+  font-kerning: none;
+  letter-spacing: normal;
+  word-spacing: 0;
+  white-space: pre;
+  tab-size: 2;
+}
+
+/* Source is the calibrated plain-text drawing surface. Keep these metrics in
+   lockstep with the RATIO textarea: the live measurer reads them from the DOM. */
+.source-mode .live-table-header,
+.source-mode .live-table-separator,
+.source-mode .live-table-row {
+  min-height: 1.5em;
+  margin-inline-start: 0;
+  padding: 0 2px;
+  border-inline-start: 0;
+  border-radius: 0;
+  background: var(--veloxmd-surface);
+  color: var(--veloxmd-text-bright);
+  font-size: 14px;
+  line-height: 1.5;
+  opacity: 1;
+}
+
+.source-mode .live-table-separator {
+  color: var(--veloxmd-text-bright);
+  opacity: 1;
+}
+
+/* Hybrid keeps its own reading treatment. Its HTML overlay remains isolated
+   from Source and disappears while the block is being edited. */
+.hybrid-mode .live-table-header,
+.hybrid-mode .live-table-separator,
+.hybrid-mode .live-table-row {
+  font-size: 0.92em;
+  background: var(--veloxmd-surface);
+  padding: 2px 4px;
+  border-inline-start: 2px solid var(--veloxmd-accent);
+  margin-inline-start: 4px;
+}
+
+.hybrid-mode .live-table-header {
+  color: var(--veloxmd-text-bright);
+  border-inline-start-color: var(--veloxmd-accent);
+}
+
+.hybrid-mode .live-table-separator {
+  color: var(--veloxmd-syntax);
+  opacity: 0.35;
+}
+
+.hybrid-mode .live-table-row {
+  border-inline-start-color: var(--veloxmd-border-bright);
+}
+
+/* ---- Task lists ---- */
+
+.live-checkbox {
+  font-weight: 700;
+  color: var(--veloxmd-text-muted);
+}
+
+.live-checked {
+  color: var(--veloxmd-green);
+}
+
+/* ---- Nested blockquotes ---- */
+
+.live-blockquote[data-depth="2"] { border-inline-start-width: 6px; padding-inline-start: 20px; }
+.live-blockquote[data-depth="3"] { border-inline-start-width: 9px; padding-inline-start: 24px; }
+
+/* ---- Alt headings ---- */
+
+.live-alt-heading-marker {
+  color: var(--veloxmd-syntax);
+  opacity: 0.25;
+  font-size: 0.7em;
+}
+
+/* ---- Footnotes ---- */
+
+.live-footnote-ref {
+  color: var(--veloxmd-accent);
+  font-size: 0.8em;
+}
+
+.live-footnote-def {
+  padding-inline-start: 16px;
+  border-inline-start: 2px solid var(--veloxmd-purple);
+  color: var(--veloxmd-text-muted);
+  font-size: 0.92em;
+}
+
+.live-footnote-label {
+  color: var(--veloxmd-purple);
+  font-weight: 600;
+}
+
+/* ---- Reference links ---- */
+
+.live-ref-label {
+  color: var(--veloxmd-text-muted);
+  font-size: 0.85em;
+}
+
+.live-link-title {
+  color: var(--veloxmd-text-muted);
+  font-style: italic;
+  font-size: 0.9em;
+}
+
+/* ---- Autolinks ---- */
+
+.live-autolink {
+  color: var(--veloxmd-accent);
+  text-decoration: underline;
+  text-decoration-color: rgba(88, 166, 255, 0.3);
+}
+
+/* ---- HTML inline ---- */
+
+.live-html-tag {
+  color: var(--veloxmd-details-tag-color);
+  opacity: var(--veloxmd-details-tag-opacity);
+}
+
+/* When focused in hybrid, html tags should be inline to preserve line alignment */
+.hybrid-mode .live-line.focused .live-html-tag.syntax {
+  display: inline;
+  width: auto !important;
+}
+
+.live-line kbd {
+  font-family: 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 0.85em;
+  background: var(--veloxmd-surface-2);
+  color: var(--veloxmd-text-bright);
+  padding: 1px 6px;
+  border: 1px solid var(--veloxmd-border-bright);
+  border-radius: 4px;
+  box-shadow: 0 1px 0 var(--veloxmd-border);
+}
+
+.live-line mark {
+  background: rgba(255, 212, 59, 0.3);
+  color: #7d5e00;
+}
+
+[data-theme="dark"] .live-line mark {
+  background: rgba(227, 179, 65, 0.2);
+  color: #e3b341;
+}
+
+.live-line u {
+  text-decoration: underline;
+  text-decoration-color: var(--veloxmd-text-muted);
+  text-underline-offset: 2px;
+}
+
+.live-line sup {
+  font-size: 0.75em;
+  vertical-align: super;
+  color: var(--veloxmd-accent);
+}
+
+.live-line sub {
+  font-size: 0.75em;
+  vertical-align: sub;
+  color: var(--veloxmd-orange);
+}
+
+/* ---- Math ---- */
+
+.live-math {
+  font-family: 'Cascadia Code', 'Fira Code', monospace;
+  font-style: italic;
+  color: var(--veloxmd-orange);
+}
+
+/* ---- Hard break ---- */
+
+.live-hard-break {
+  opacity: 0.3;
+  font-size: 0.85em;
+}
+
+.live-hard-break::after {
+  content: '\A';
+  white-space: pre;
+}
+
+/* ---- HTML comment ---- */
+
+.live-comment {
+  color: var(--veloxmd-syntax);
+  opacity: 0.25;
+  font-style: italic;
+}
+
+/* ---- Details ---- */
+
+.live-details-fence {
+  color: var(--veloxmd-details-tag-color);
+  opacity: var(--veloxmd-details-tag-opacity);
+}
+
+.live-line.live-details-hidden,
+.veloxmd-table-overlay:has(+ .live-details-hidden) {
+  display: none;
+}
+
+.live-details-summary {
+  color: var(--veloxmd-details-summary-color);
+  font-weight: var(--veloxmd-details-summary-weight);
+}
+
+.live-details-summary strong {
+  color: inherit;
+}
+
+.live-details-toggle {
+  cursor: pointer;
+  user-select: none;
+  opacity: var(--veloxmd-details-toggle-opacity);
+  margin-inline-end: 2px;
+}
+
+.live-reference {
+  color: var(--veloxmd-accent);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--veloxmd-accent) 38%, transparent);
+  text-underline-offset: 2px;
+}
+
+.live-static .live-reference,
+.hybrid-mode .live-line:not(.focused) .live-reference {
+  cursor: pointer;
+}
+
+.live-static .live-reference-target.has-label,
+.hybrid-mode .live-line:not(.focused) .live-reference-target.has-label {
+  display: none;
+}
+
+.live-details-toggle:hover {
+  opacity: 1;
+}
+
+.live-details-content {
+  border-inline-start: 2px solid var(--veloxmd-details-content-border);
+  margin-inline-start: 8px;
+  padding-inline-start: 12px;
+  opacity: var(--veloxmd-details-content-opacity);
+}
+
+/* ---- Details viewer (static) ---- */
+
+.live-viewer-details {
+  margin: 4px 0;
+}
+
+.live-viewer-summary {
+  cursor: pointer;
+  font-weight: var(--veloxmd-details-summary-weight);
+  color: var(--veloxmd-details-summary-color);
+  user-select: none;
+}
+
+.live-viewer-summary:hover {
+  opacity: 0.8;
+}
+
+/* ---- Rendered table (static & hybrid overlay) ---- */
+
+.veloxmd-table {
+  border-collapse: collapse;
+  width: auto;
+  margin: 4px 0;
+  font-size: 0.92em;
+  contain: layout style;
+}
+
+.veloxmd-table th,
+.veloxmd-table td {
+  border: 1px solid var(--veloxmd-table-border);
+  padding: 8px 14px;
+  text-align: start;
+}
+
+.veloxmd-table th {
+  background: var(--veloxmd-table-header-bg);
+  color: var(--veloxmd-table-header-color);
+  font-weight: 700;
+}
+
+.veloxmd-table tbody tr:nth-child(even) td {
+  background: var(--veloxmd-table-row-even);
+}
+
+.veloxmd-table tbody tr:hover td {
+  background: var(--veloxmd-table-row-hover);
+}
+
+.veloxmd-align-center { text-align: center; }
+.veloxmd-align-right { text-align: right; }
+.veloxmd-align-left { text-align: left; }
+
+/* ---- Image preview ---- */
+
+.live-image-alt {
+  color: var(--veloxmd-green);
+  font-style: italic;
+}
+
+.live-image-preview-wrap {
+  display: block;
+  margin-top: 6px;
+  margin-bottom: 4px;
+  line-height: 0;
+}
+
+.live-image-preview {
+  max-width: 100%;
+  max-height: 300px;
+  border-radius: 6px;
+  border: 1px solid var(--veloxmd-border);
+  object-fit: contain;
+}
+
+/* ---- Static mode (LiveViewer) — hide all syntax markers ---- */
+
+.live-static .syntax {
+  display: none !important;
+}
+
+.live-static .live-table-separator,
+.live-static .live-alt-heading-marker {
+  display: none;
+}
+
+/* =========================================================================
+   VeloxMD — Toolbar Styles
+   ========================================================================= */
+
+/* ---- Wrapper ---- */
+
+.veloxmd-wrapper {
+  display: flex;
+  flex-direction: column;
+  border-radius: inherit;
+  overflow: hidden;
+  position: relative;
+}
+
+/* ---- Toolbar bar ---- */
+
+.veloxmd-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  background: var(--veloxmd-toolbar-bg);
+  border-bottom: 1px solid var(--veloxmd-toolbar-border);
+  padding: 6px 8px;
+  gap: 2px;
+  user-select: none;
+}
+
+/* ---- Toolbar group ---- */
+
+.veloxmd-toolbar-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+}
+
+/* ---- Toolbar button ---- */
+
+.veloxmd-toolbar-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 4px;
+  border: none;
+  background: transparent;
+  color: var(--veloxmd-toolbar-text);
+  cursor: pointer;
+  border-radius: 4px;
+  font-size: 14px;
+  line-height: 1;
+  transition: background 0.15s ease;
+}
+
+.veloxmd-toolbar-btn:hover {
+  background: var(--veloxmd-toolbar-button-hover);
+}
+
+.veloxmd-toolbar-btn:active {
+  background: var(--veloxmd-toolbar-button-active);
+}
+
+.veloxmd-toolbar-btn:focus-visible {
+  outline: 2px solid var(--veloxmd-accent);
+  outline-offset: 1px;
+}
+
+.veloxmd-toolbar-btn:disabled,
+.veloxmd-toolbar-btn[disabled] {
+  opacity: 0.4;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+/* ---- Button inline text styling ---- */
+
+.veloxmd-toolbar-btn b { font-weight: 700; }
+.veloxmd-toolbar-btn i { font-style: italic; }
+.veloxmd-toolbar-btn u { text-decoration: underline; }
+.veloxmd-toolbar-btn s { text-decoration: line-through; }
+
+/* ---- Toolbar separator ---- */
+
+.veloxmd-toolbar-separator {
+  width: 1px;
+  height: 18px;
+  background: var(--veloxmd-toolbar-separator);
+  margin: 0 4px;
+  flex-shrink: 0;
+}
+
+/* ---- Dropdown and overflow containers ---- */
+
+.veloxmd-toolbar-dropdown,
+.veloxmd-toolbar-overflow {
+  position: relative;
+  display: inline-flex;
+}
+
+/* ---- Dropdown menu and overflow menu (shared base) ---- */
+
+.veloxmd-toolbar-dropdown-menu,
+.veloxmd-toolbar-overflow-menu {
+  display: none;
+  position: absolute;
+  top: 100%;
+  inset-inline-start: 0;
+  flex-direction: column;
+  background: var(--veloxmd-toolbar-dropdown-bg);
+  border: 1px solid var(--veloxmd-toolbar-border);
+  box-shadow: var(--veloxmd-toolbar-dropdown-shadow);
+  border-radius: 6px;
+  padding: 4px;
+  min-width: 140px;
+  z-index: 1000;
+  margin-top: 4px;
+}
+
+.veloxmd-toolbar-dropdown.open > .veloxmd-toolbar-dropdown-menu {
+  display: flex;
+  flex-direction: column;
+}
+
+/* ---- Dropdown menu items ---- */
+
+.veloxmd-toolbar-dropdown-menu [role="menuitem"],
+.veloxmd-toolbar-overflow-menu [role="menuitem"] {
+  display: block;
+  width: 100%;
+  padding: 6px 12px;
+  border: none;
+  background: transparent;
+  text-align: start;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 14px;
+  color: var(--veloxmd-toolbar-text);
+  transition: background 0.12s ease;
+}
+
+.veloxmd-toolbar-dropdown-menu [role="menuitem"]:hover,
+.veloxmd-toolbar-overflow-menu [role="menuitem"]:hover {
+  background: var(--veloxmd-toolbar-button-hover);
+}
+
+.veloxmd-toolbar-dropdown-menu [role="menuitem"]:focus-visible,
+.veloxmd-toolbar-overflow-menu [role="menuitem"]:focus-visible {
+  outline: 2px solid var(--veloxmd-accent);
+  outline-offset: 1px;
+}
+
+/* ---- Heading dropdown — font size progression ---- */
+
+[data-action="heading-0"] { font-size: 14px; }
+[data-action="heading-1"] { font-size: 1.4em; font-weight: 700; }
+[data-action="heading-2"] { font-size: 1.2em; font-weight: 700; }
+[data-action="heading-3"] { font-size: 1.05em; font-weight: 600; }
+[data-action="heading-4"] { font-size: 0.95em; font-weight: 600; }
+[data-action="heading-5"] { font-size: 0.85em; font-weight: 600; }
+[data-action="heading-6"] { font-size: 0.8em; font-weight: 600; }
+
+/* ---- Overflow menu ---- */
+
+.veloxmd-toolbar-overflow {
+  display: none;
+}
+
+.veloxmd-toolbar-overflow-menu {
+  inset-inline-end: 0;
+  inset-inline-start: auto;
+}
+
+/* ---- Responsive — small screens ---- */
+
+@media (max-width: 480px) {
+  .veloxmd-toolbar {
+    padding: 4px 6px;
+    gap: 1px;
+  }
+
+  .veloxmd-toolbar-btn {
+    min-width: 32px;
+    height: 32px;
+    font-size: 13px;
+  }
+}
+
+/* ---- Accessibility — reduced motion ---- */
+
+@media (prefers-reduced-motion: reduce) {
+  .veloxmd-toolbar-btn,
+  .veloxmd-toolbar-dropdown-menu [role="menuitem"],
+  .veloxmd-toolbar-overflow-menu [role="menuitem"] {
+    transition: none;
+  }
+}
+
+/* ---- Print ---- */
+
+@media print {
+  .veloxmd-toolbar {
+    display: none;
+  }
+}
+
+/* Varios cursores: rayas finas dibujadas encima, sin tocar el texto. */
+.veloxmd-cursor-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 5;
+}
+.veloxmd-extra-cursor {
+  position: absolute;
+  width: 2px;
+  margin-inline-start: -1px;
+  background: var(--veloxmd-caret, var(--veloxmd-accent, currentColor));
+  animation: veloxmd-extra-cursor-blink 1.1s steps(1) infinite;
+}
+@keyframes veloxmd-extra-cursor-blink {
+  50% { opacity: 0; }
+}
+::highlight(veloxmd-extra-selection) {
+  background-color: var(--veloxmd-selection, rgba(120, 150, 255, 0.32));
+}

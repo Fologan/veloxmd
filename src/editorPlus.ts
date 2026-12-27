@@ -2,56 +2,170 @@
 // LiveEditorPlus — extends LiveEditor with all markdown features
 // =============================================================================
 
-import { LiveEditor } from './editor.js'
+import { LiveEditor, type EditorOptions, type LiveOptions, type PropertiesMode } from './editor.js'
+import type { TableMenuEnv } from './features/context-menu/index.js'
 import type { LiveLine, LiveSegment } from './types.js'
-import { parseLiveDocumentPlus } from './parse-block-plus.js'
-import { createSegmentNodePlus, renderLineElementPlus } from './render-plus.js'
-import { extractTableData, renderStaticTable } from './table-render.js'
-import type { TableModel } from './table-engine.js'
-import { TableEditController } from './table-edit.js'
-
-const TABLE_LINE_CLASSES = new Set(['live-table-header', 'live-table-row', 'live-table-separator'])
+import { DocumentParser, parseLiveDocumentPlus } from './parse-block-plus.js'
+import { createSegmentNodePlus, renderLineElementPlus, type RenderPlusOptions } from './render-plus.js'
+import { CALLOUT_HIDDEN, CalloutFolds } from './features/callouts/index.js'
+import { toggleTaskLine } from './features/tasks/index.js'
+import { DETAILS_HIDDEN, DetailsFolds } from './features/details/index.js'
+import { FootnoteRefs } from './features/footnotes/index.js'
+import { findTableBlockRange } from './features/tables/line.js'
+import { ViewPool } from './view-pool.js'
+import {
+  extractTableData,
+  isTableBlockType,
+  portableTableTextForSelection,
+  revealTableSource,
+  setupHybridTableOverlays,
+  shiftTableOverlays,
+  tableActionsAt,
+  TableEditController,
+  type TableAction,
+  type TableActionId,
+  type TableBoundaryExit,
+  type TableEditResult,
+  type TableSelection,
+} from './features/tables/index.js'
+import { hostVisualBlocks, VisualBlockController } from './features/visual-blocks/index.js'
 
 export class LiveEditorPlus extends LiveEditor {
 
-  // Track which details blocks are expanded (by summary line data-line)
-  private expandedDetails = new Set<string>()
+  private readonly details = new DetailsFolds()
   private tableEdit: TableEditController | null = null
+  private declare documentParser: DocumentParser | undefined
+  private declare footnotes: FootnoteRefs | undefined
+  private visualBlocks: VisualBlockController | null = null
+  /** Se destapó un bloque dibujado para llevar allí la selección: hay que volver a dibujarlo al salir. */
+  private visualRevealed = false
+  /** La tabla en edición está cambiando ella misma su bloque. */
+  private applyingTable = false
+  /** Un cambio ajeno a la tabla en edición la movió o la reescribió. */
+  private tableStale = false
+  /** Activar una tabla la alinea: no es una edición de quien escribe. */
+  private aligningTable = false
+  private readonly callouts = new CalloutFolds()
+  private readonly views = new ViewPool()
+  private properties: PropertiesMode = 'visible'
+
+  constructor(container: HTMLElement, options?: EditorOptions) {
+    super(container, options)
+    this.root.addEventListener('mousedown', (event) => this.onDrawnMouseDown(event), true)
+    this.setProperties(options?.properties ?? 'visible')
+    this.start(options)
+  }
+
+  override setOptions(options: LiveOptions): void {
+    super.setOptions(options)
+    if (options.properties) this.setProperties(options.properties)
+  }
+
+  override destroy(): void {
+    this.views.collect(this.root)
+    this.views.dispose()
+    this.visualBlocks?.destroy()
+    this.tableEdit?.destroy()
+    super.destroy()
+  }
+
+  private getVisualBlocks(): VisualBlockController {
+    this.visualBlocks ??= new VisualBlockController({ features: hostVisualBlocks(this.hooks), labels: this.labels.render })
+    return this.visualBlocks
+  }
+
+  private getFootnotes(): FootnoteRefs {
+    this.footnotes ??= new FootnoteRefs(this.labels.render.missingFootnote)
+    return this.footnotes
+  }
+
+  private setupVisualBlocks(): void {
+    if (this.viewMode !== 'hybrid') return
+    this.visualRevealed = false
+    this.runWithMutationSyncSuppressed(() => {
+      this.getVisualBlocks().sync(
+        this.root,
+        this.lines,
+        'hybrid',
+        (start, end, replacement) => this.replaceLineRange(start, end, replacement),
+        (line) => this.lineEls[line] ?? null,
+        this.parsed,
+      )
+    })
+  }
 
   private getTableEdit(): TableEditController {
     if (!this.tableEdit) {
-      this.tableEdit = new TableEditController(this.wrapper)
+      this.tableEdit = new TableEditController(this.wrapper, this.getToolbarElement(), this.labels.tables)
       this.tableEdit.onAction((action) => this.handleTableAction(action))
-      this.tableEdit.onNeedRerender((newLines) => this.applyTableLines(newLines))
-      this.root.addEventListener('beforeinput', () => {
-        if (this.tableEdit?.isActive()) this.tableEdit.snap(this.root)
-      })
+      this.tableEdit.onNeedRerender((newLines, selection) => this.applyTableLines(newLines, selection))
+      this.tableEdit.onEdit((result) => this.applyTableEdit(result))
+      this.root.addEventListener('beforeinput', () => this.activeTable()?.snap(this.root), true)
     }
     return this.tableEdit
   }
 
   protected override parseDocument(rawLines: string[]): LiveLine[] {
-    return parseLiveDocumentPlus(rawLines)
+    // El primer pintado ocurre mientras se construye la clase base.
+    this.documentParser ??= new DocumentParser()
+    return this.documentParser.parse(rawLines)
   }
 
   protected override createNode(seg: LiveSegment): Node {
-    return createSegmentNodePlus(seg)
+    return createSegmentNodePlus(seg, this.renderOptions())
   }
 
   protected override renderLine(line: LiveLine, index: number): HTMLElement {
-    return renderLineElementPlus(line, index)
+    return renderLineElementPlus(line, index, this.renderOptions())
+  }
+
+  private renderOptions(): RenderPlusOptions {
+    const source = this.viewMode === 'source'
+    return {
+      citationMode: source ? 'raw' : 'badge',
+      mode: source ? 'source' : 'hybrid',
+      hooks: this.hooks,
+      labels: this.labels.render,
+      // El primer pintado ocurre mientras se construye la clase base.
+      reuseView: this.views?.take,
+    }
+  }
+
+  /** La tabla en edición, al día con el texto; `null` si no hay ninguna. */
+  private activeTable(): TableEditController | null {
+    if (!this.tableEdit?.isActive()) return null
+    if (this.tableStale) {
+      this.tableStale = false
+      const range = this.focusedBlockRange
+      if (range && isTableBlockType(this.parsed[range[0]]?.blockType ?? '')) this.activateTableEdit(range)
+      else this.tableEdit.deactivate()
+    }
+    return this.tableEdit.isActive() ? this.tableEdit : null
   }
 
   protected override onKeyDown(e: KeyboardEvent): void {
-    if (this.tableEdit?.isActive()) {
+    // Con Ctrl (deshacer, rehacer…) no hace falta: la tabla se pondrá al día después.
+    const table = this.tableStale && (e.ctrlKey || e.metaKey) ? null : this.activeTable()
+    if (table && this.tableEdit) {
+      const handled = this.tableEdit.handleKey(e)
+      if (handled) {
+        e.preventDefault()
+        if (handled !== true) this.applyTableEdit(handled)
+        return
+      }
       if (e.key === 'Tab') {
         e.preventDefault()
         const range = this.tableEdit.navigateTab(e.shiftKey)
         if (range) this._restoreCursorRange(range.start, range.end)
         return
       }
-      if (e.key === 'Enter' && !e.shiftKey) {
+      if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault()
+        const boundaryExit = this.tableEdit.getEnterBoundaryExit()
+        if (boundaryExit) {
+          this.insertParagraphOutsideTable(boundaryExit)
+          return
+        }
         const newLines = this.tableEdit.insertRowBelow()
         if (newLines) this.applyTableLines(newLines)
         return
@@ -61,343 +175,328 @@ export class LiveEditorPlus extends LiveEditor {
     super.onKeyDown(e)
   }
 
+  protected override handlesTextInputNatively(): boolean {
+    // La tabla relee y reformatea su propia celda tras cada tecla.
+    return this.activeTable() !== null
+  }
+
+  protected override copiesWholeLine(): boolean {
+    // En una tabla, copiar sin selección se llevaría una fila con sus bordes.
+    return !this.tableEdit?.isActive()
+  }
+
   protected override onInput(): void {
     if (this.tableEdit?.isActive() && this.tableEdit.hasPendingSnap()) {
       const pos = this.tableEdit.handleInput(this.root)
       if (pos) {
-        // Update internal lines to match the DOM
-        this.readLines()
-        this.restoreCursor(pos)
+        this.commitManagedDomInput(pos)
+        return
       }
-      return
     }
     super.onInput()
   }
 
-  private handleTableAction(action: import('./table-edit.js').TableAction): void {
-    if (!this.tableEdit?.isActive()) return
-    const newLines = this.tableEdit.executeAction(action)
+  protected override onSelectionChange(): void {
+    super.onSelectionChange()
+    if (!this.tableStale) this.tableEdit?.syncActiveCellFromSelection(this.root)
+  }
+
+  protected override onFocusSettled(from: number, to: number): void {
+    // Un gráfico que se abrió porque la selección pasaba por él se vuelve a dibujar al dejarlo.
+    if (this.visualRevealed && (this.isLineFocused(to) || from === to)) this.setupVisualBlocks()
+  }
+
+  private handleTableAction(action: TableAction): void {
+    const newLines = this.activeTable()?.executeAction(action)
     if (newLines) this.applyTableLines(newLines)
   }
 
-  private applyTableLines(newLines: string[]): void {
+  private applyTableLines(newLines: string[], selection?: TableSelection | null): void {
     if (!this.tableEdit?.getBlockRange()) return
+    const model = this.tableEdit.getModel()
     const [start, end] = this.tableEdit.getBlockRange()!
-    const before = this.lines.slice(0, start)
-    const after = this.lines.slice(end)
-    this.lines = [...before, ...newLines, ...after]
-    this.renderAll()
     // Re-activate the controller with updated block range
     const newEnd = start + newLines.length
-    this.focusedBlockRange = [start, newEnd]
-    this.tableEdit.activate(this.root, [start, newEnd], newLines)
+    this.applyingTable = true
+    try {
+      this.replaceLineRange(start, end, newLines, { cosmetic: this.aligningTable, after: selection })
+    } finally {
+      this.applyingTable = false
+    }
+    // Al alinearse puede juntarse con la línea de arriba, que ahora tiene separador debajo.
+    const range = findTableBlockRange(this.parsed, start) ?? [start, newEnd]
+    this.focusBlock(range)
+    if (this.viewMode === 'hybrid') revealTableSource(this.root, range[0], range[1])
+    if (range[0] === start && range[1] === newEnd) this.tableEdit.activate(this.root, range, model ?? extractTableData(parseLiveDocumentPlus(newLines)))
+    else this.activateTableEdit(range)
+    this.restoreManagedSelection(selection)
   }
 
-  protected override renderAll(): void {
-    super.renderAll()
-    this.setupDetailsBlocks()
-    if (this.viewMode === 'hybrid') this.setupTableBlocks()
+  /** Aplica un cambio pedido por la tabla activa como un único paso de deshacer. */
+  private applyTableEdit(result: TableEditResult): void {
+    const tableEdit = this.tableEdit
+    const range = tableEdit?.getBlockRange()
+    if (!tableEdit || !range) return
+    const caret = result.caret ? { anchor: result.caret, focus: result.caret } : null
+    if (result.removed) {
+      tableEdit.deactivate()
+      this.focusedBlockRange = null
+      this.focusedLine = -1
+      this.replaceLineRange(range[0], range[1], result.lines ?? [''])
+      this.restoreManagedSelection(caret)
+      this.onSelectionChange()
+      return
+    }
+    if (result.lines) this.applyTableLines(result.lines, caret)
+    else this.restoreManagedSelection(caret)
   }
 
-  protected override onIncrementalRender(startIdx: number, endIdx: number): void {
-    this.setupDetailsBlocksInRange(startIdx, endIdx)
-    if (this.viewMode === 'hybrid') this.setupTableBlocksInRange(startIdx, endIdx)
+  /** ¿Se puede ejecutar esta acción de tabla en la posición del cursor? */
+  canRunTableAction(action: TableActionId): boolean {
+    const table = this.activeTable()
+    if (table) return table.canRunAction(action)
+    const cursor = this.saveCursor()
+    return !!cursor && !!tableActionsAt(this.lines, cursor.line, cursor.offset)?.can(action)
+  }
+
+  /** Filas y columnas del menú de clic derecho cuando el clic cae en una tabla. */
+  protected override tableMenuAt(position: { line: number; offset: number } | null): TableMenuEnv | null {
+    // Sobre el overlay de una tabla (hybrid) el clic ya puso el cursor en la celda.
+    const at = position ?? (this.tableEdit?.isActive() ? this.saveCursor() : null)
+    if (!at || !tableActionsAt(this.lines, at.line, at.offset)) return null
+    return {
+      can: (action) => this.canRunTableAction(action as TableActionId),
+      run: (action) => {
+        this.focusRoot()
+        this.runTableAction(action as TableActionId)
+      },
+    }
+  }
+
+  /** Acción de tabla en la posición del cursor (menú contextual, paleta); un solo paso de deshacer. */
+  override runTableAction(action: TableActionId): boolean {
+    const table = this.activeTable()
+    if (table) {
+      const result = table.runAction(action)
+      if (!result) return false
+      this.applyTableEdit(result)
+      return true
+    }
+    const cursor = this.saveCursor()
+    const context = cursor ? tableActionsAt(this.lines, cursor.line, cursor.offset) : null
+    if (!context?.can(action)) return false
+    const result = context.apply(action)
+    this.replaceLineRange(result.startLine, result.endLine, result.lines)
+    this.restoreCursor(result.caret)
+    return true
+  }
+
+  private insertParagraphOutsideTable(side: TableBoundaryExit): void {
+    const tableEdit = this.tableEdit
+    if (!tableEdit) return
+    const range = tableEdit.getBlockRange()
+    if (!range) return
+    const line = side === 'before' ? range[0] : range[1]
+
+    tableEdit.deactivate()
+    this.replaceLineRange(line, line, [''])
+    const selection = { anchor: { line, offset: 0 }, focus: { line, offset: 0 } }
+    this.restoreManagedSelection(selection)
+    this.onSelectionChange()
+  }
+
+  // ---------------------------------------------------------------------------
+  // Lo que se dibuja encima del texto: desplegables, tablas y bloques visuales
+  // ---------------------------------------------------------------------------
+
+  /** Vuelve a pedir a la app lo que dibuja (imágenes, notas incrustadas…): algo cambió fuera de este texto. */
+  refreshViews(): void {
+    this.keepViews(this.root)
+    this.views.dispose()
+    this.repaint()
+  }
+
+  protected override beforeFullRender(): void {
+    this.visualBlocks?.destroy()
+    this.keepViews(this.root)
+  }
+
+  /** Aparta los dibujos de la app antes de repintar, para volver a usarlos. */
+  private keepViews(...containers: ParentNode[]): void {
+    if (this.views) this.runWithMutationSyncSuppressed(() => containers.forEach((container) => this.views.collect(container)))
+  }
+
+  /** Clic en algo dibujado que hace algo: una casilla, la flecha de un aviso, la cabecera de las propiedades. */
+  private onDrawnMouseDown(event: MouseEvent): void {
+    if (event.button !== 0 || this.viewMode !== 'hybrid' || !(event.target instanceof Element)) return
+    const target = event.target.closest<HTMLElement>('.live-checkbox, .live-callout-fold, .live-properties-heading')
+    const lineEl = target?.closest<HTMLElement>('.live-line')
+    if (!target || !lineEl) return
+    const line = Number(lineEl.dataset.line)
+    if (target.classList.contains('live-checkbox')) {
+      // En la línea del cursor la casilla es texto que se edita.
+      if (lineEl.classList.contains('focused') || !this.toggleTask(line)) return
+    } else if (target.classList.contains('live-callout-fold')) {
+      if (this.callouts.toggle(line)) this.callouts.paint(this.lineEls)
+    } else {
+      this.foldProperties()
+    }
+    event.preventDefault()
+    event.stopPropagation()
+  }
+
+  /** Marca o desmarca la tarea de `line`, sin mover el cursor. */
+  toggleTask(line: number): boolean {
+    const next = toggleTaskLine(this.parsed[line])
+    if (next === null || !this.getSettings().editable) return false
+    this.replaceLineRange(line, line + 1, [next])
+    return true
+  }
+
+  /** Propiedades de la nota: como panel, ocultas o como texto. */
+  setProperties(mode: PropertiesMode): void {
+    this.properties = mode
+    this.root.classList.toggle('live-properties-hidden', mode === 'hidden')
+    this.root.classList.toggle('live-properties-source', mode === 'source')
+  }
+
+  private hasProperties(): boolean {
+    return this.parsed[0]?.blockType === 'frontmatter-open'
+  }
+
+  propertiesFolded(): boolean {
+    return this.hasProperties() && this.getFolds()[0] === 0
+  }
+
+  /** Pliega (`true`), despliega (`false`) o alterna las propiedades. `false` si no había nada que cambiar. */
+  override foldProperties(folded = !this.propertiesFolded()): boolean {
+    return this.hasProperties() && folded !== this.propertiesFolded() && this.toggleFold(0)
+  }
+
+  private isPropertyHidden(line: number): boolean {
+    return this.properties === 'hidden' && this.parsed[line]?.blockType.startsWith('frontmatter-') === true
+  }
+
+  protected override onFullRender(): void {
+    this.views?.dispose()
+    if (this.viewMode === 'hybrid') {
+      this.callouts.update(this.parsed, this.lineEls)
+      this.details.update(this.parsed, this.lineEls)
+      this.getFootnotes().update(this.root, this.parsed)
+      this.setupTableBlocksInRange(0, this.parsed.length)
+      this.setupVisualBlocks()
+    }
+    this.tableStale = this.tableEdit?.isActive() ?? false
+  }
+
+  protected override beforeIncrementalRender(start: number, end: number): boolean {
+    // Las líneas que tapa un gráfico están fuera del DOM: hay que devolverlas para sustituirlas.
+    this.visualBlocks?.release(start, end)
+    this.keepViews(...this.lineEls.slice(start, end))
+    return true
+  }
+
+  protected override onIncrementalRender(start: number, end: number, shift: number): void {
+    const oldEnd = end - shift
+    if (shift !== 0) {
+      this.visualBlocks?.shift(oldEnd, shift)
+      shiftTableOverlays(this.root, oldEnd, shift)
+      this.details.shift(oldEnd, shift)
+      this.callouts.shift(oldEnd, shift)
+    }
+    this.views.dispose()
+    if (this.viewMode === 'hybrid') {
+      this.callouts.update(this.parsed, this.lineEls)
+      this.details.update(this.parsed, this.lineEls)
+      this.getFootnotes().update(this.root, this.parsed, this.lineEls.slice(start, end))
+      this.setupTableBlocksInRange(start, end)
+      this.setupVisualBlocks()
+    }
+    const table = this.tableEdit?.getBlockRange()
+    if (table && !this.applyingTable && (shift !== 0 ? table[1] > start : start < table[1] && end > table[0])) this.tableStale = true
+  }
+
+  /** Tras editar dentro de una tabla, sus columnas se vuelven a alinear. */
+  protected override onEditSettled(): void {
+    this.activeTable()
+  }
+
+  private activateTableEdit(range: [number, number]): void {
+    this.tableStale = false
+    this.aligningTable = true
+    try {
+      this.getTableEdit().activate(this.root, range, extractTableData(this.parsed.slice(range[0], range[1])))
+    } finally {
+      this.aligningTable = false
+    }
+  }
+
+  protected override isDrawnLine(line: number): boolean {
+    if (this.viewMode !== 'hybrid') return false
+    const el = this.lineEls[line]
+    return !!el && (this.visualBlocks?.covers(line) === true || el.style.display === 'none'
+      || el.classList.contains(DETAILS_HIDDEN) || el.classList.contains(CALLOUT_HIDDEN) || this.isPropertyHidden(line))
+  }
+
+  protected override revealHiddenLine(line: number): void {
+    super.revealHiddenLine(line)
+    if (this.visualBlocks?.covers(line)) {
+      this.runWithMutationSyncSuppressed(() => this.visualBlocks?.release(line, line + 1))
+      this.visualRevealed = true
+    }
+    if (this.lineEls[line]?.classList.contains(CALLOUT_HIDDEN)) {
+      this.callouts.reveal(line)
+      this.callouts.paint(this.lineEls)
+    }
+    if (this.lineEls[line]?.classList.contains(DETAILS_HIDDEN)) this.details.reveal(line)
   }
 
   protected override onBlockFocusChange(oldRange: [number, number] | null, newRange: [number, number] | null): void {
-    // Table edit controller — activate/deactivate on any mode
-    if (newRange) {
-      const newFirstEl = this.root.querySelector(`[data-line="${newRange[0]}"]`) as HTMLElement | null
-      if (newFirstEl?.classList.contains('live-table-header')) {
-        const rawLines = this.lines.slice(newRange[0], newRange[1])
-        this.getTableEdit().activate(this.root, newRange, rawLines)
-      } else {
-        this.tableEdit?.deactivate()
-      }
-    } else {
-      this.tableEdit?.deactivate()
+    if (this.viewMode === 'hybrid') {
+      this.details.paint()
+      this.callouts.paint(this.lineEls)
     }
-
-    if (this.viewMode !== 'hybrid') return
-
-    // When a details block gains focus, reveal all lines as source
-    if (newRange) {
-      const newFirst = this.root.querySelector(`[data-line="${newRange[0]}"]`) as HTMLElement | null
-      if (newFirst?.classList.contains('live-details-fence')) {
-        for (let dl = newRange[0]; dl < newRange[1]; dl++) {
-          const el = this.root.querySelector(`[data-line="${dl}"]`) as HTMLElement | null
-          if (el) {
-            el.style.display = ''
-            el.classList.remove('live-details-content')
-            // Remove toggle spans
-            el.querySelectorAll('.live-details-toggle').forEach(t => t.remove())
-          }
-        }
-      }
-    }
-
-    if (!oldRange) return
-
-    const firstLine = this.root.querySelector(`[data-line="${oldRange[0]}"]`) as HTMLElement | null
-    if (!firstLine) return
-
-    // Re-apply details block styling when leaving a details block
-    if (firstLine.classList.contains('live-details-fence')) {
-      this.setupDetailsBlocksInRange(oldRange[0], oldRange[1])
+    if (!oldRange && !newRange) {
+      if (this.visualRevealed) this.setupVisualBlocks()
+      if (this.tableEdit?.isActive()) this.tableEdit.deactivate()
       return
     }
+    this.setupVisualBlocks()
+    const isTable = (range: [number, number]) => isTableBlockType(this.parsed[range[0]]?.blockType ?? '')
 
-    // Check if the old block was a table block — find its lines and re-overlay
-    if (!firstLine.classList.contains('live-table-header')) return
+    // También las tablas de dentro de un desplegable que ahora se ve como texto.
+    if (newRange && this.viewMode === 'hybrid') revealTableSource(this.root, newRange[0], newRange[1])
+    // Table edit controller — activate/deactivate on any mode
+    if (newRange && isTable(newRange)) this.activateTableEdit(newRange)
+    else this.tableEdit?.deactivate()
 
-    // Collect the table block lines by data-line
-    const blockLines: HTMLElement[] = [firstLine]
-    for (let dl = oldRange[0] + 1; dl < oldRange[1]; dl++) {
-      const el = this.root.querySelector(`[data-line="${dl}"]`) as HTMLElement | null
-      if (el && this.isTableLine(el)) blockLines.push(el)
-    }
-
-    // Re-create overlay since block just lost focus
-    const tableData = this.extractTableFromDOM(blockLines)
-    if (tableData.headers.length === 0) return
-
-    const table = renderStaticTable(tableData)
-    table.contentEditable = 'false'
-    table.classList.add('veloxmd-table-overlay')
-
-    const startLine = oldRange[0]
-    table.addEventListener('mousedown', (e) => {
-      e.preventDefault()
-      e.stopPropagation()
-      for (const bl of blockLines) bl.style.display = ''
-      table.remove()
-      const fl = this.root.querySelector(`[data-line="${startLine}"]`) as HTMLElement
-      if (!fl) return
-      const walker = document.createTreeWalker(fl, NodeFilter.SHOW_TEXT)
-      const textNode = walker.nextNode()
-      if (textNode) {
-        const range = document.createRange()
-        range.setStart(textNode, 0)
-        range.collapse(true)
-        const sel = window.getSelection()
-        sel?.removeAllRanges()
-        sel?.addRange(range)
-      }
-      this.onSelectionChange()
-    })
-
-    for (const bl of blockLines) bl.style.display = 'none'
-    firstLine.parentNode?.insertBefore(table, firstLine)
+    if (this.viewMode === 'hybrid' && oldRange) this.setupTableBlocksInRange(oldRange[0], oldRange[1])
   }
 
-  // ---------------------------------------------------------------------------
-  // Details blocks
-  // ---------------------------------------------------------------------------
-
-  private setupDetailsBlocks(): void {
-    const allLines = Array.from(this.root.querySelectorAll('.live-line')) as HTMLElement[]
-    this.setupDetailsInElements(allLines, 0, allLines.length)
+  protected override transformCopiedText(text: string): string {
+    const portable = portableTableTextForSelection(text, parseLiveDocumentPlus)
+    if (portable === null) return text
+    return this.tableEdit?.getPortableText() ?? portable
   }
 
-  private setupDetailsBlocksInRange(startIdx: number, endIdx: number): void {
-    const allLines = Array.from(this.root.querySelectorAll('.live-line')) as HTMLElement[]
-    this.setupDetailsInElements(allLines, startIdx, endIdx)
-  }
-
-  private setupDetailsInElements(allLines: HTMLElement[], scanStart: number, scanEnd: number): void {
-    const isHybrid = this.viewMode === 'hybrid'
-    let i = scanStart
-
-    while (i < scanEnd && i < allLines.length) {
-      const line = allLines[i]
-
-      if (line.classList.contains('live-details-fence') && line.textContent?.trim().startsWith('<details')) {
-        let summaryLine: HTMLElement | null = null
-        let closeLine: HTMLElement | null = null
-        const contentLines: HTMLElement[] = []
-
-        let j = i + 1
-        while (j < allLines.length) {
-          const cur = allLines[j]
-          if (cur.classList.contains('live-details-summary') && !summaryLine) {
-            summaryLine = cur
-          } else if (cur.classList.contains('live-details-fence') && cur.textContent?.trim() === '</details>') {
-            closeLine = cur
-            break
-          } else if (summaryLine) {
-            contentLines.push(cur)
-          }
-          j++
-        }
-
-        if (summaryLine && closeLine) {
-          // In hybrid mode, if the block is focused, show everything as source
-          const blockIsFocused = line.classList.contains('focused') ||
-            summaryLine.classList.contains('focused') ||
-            closeLine.classList.contains('focused') ||
-            contentLines.some(cl => cl.classList.contains('focused'))
-
-          const key = String(i)
-          const isExpanded = this.expandedDetails.has(key)
-
-          if (isHybrid && !blockIsFocused) {
-            // Hide the opening <details> fence line in hybrid
-            line.style.display = 'none'
-
-            const toggle = document.createElement('span')
-            toggle.contentEditable = 'false'
-            toggle.className = 'live-details-toggle'
-            toggle.textContent = isExpanded ? '▼ ' : '▶ '
-            summaryLine.insertBefore(toggle, summaryLine.firstChild)
-
-            for (const cl of contentLines) {
-              cl.classList.add('live-details-content')
-              if (!isExpanded) cl.style.display = 'none'
-            }
-
-            if (!isExpanded) closeLine.style.display = 'none'
-
-            const savedKey = key
-            const savedContentLines = contentLines
-            const savedCloseLine = closeLine
-            toggle.addEventListener('click', (e) => {
-              e.preventDefault()
-              e.stopPropagation()
-              if (this.expandedDetails.has(savedKey)) {
-                this.expandedDetails.delete(savedKey)
-                toggle.textContent = '▶ '
-                for (const cl of savedContentLines) cl.style.display = 'none'
-                savedCloseLine.style.display = 'none'
-              } else {
-                this.expandedDetails.add(savedKey)
-                toggle.textContent = '▼ '
-                for (const cl of savedContentLines) cl.style.display = ''
-                savedCloseLine.style.display = ''
-              }
-            })
-          }
-
-          i = j + 1
-          continue
-        }
-      }
-
-      i++
-    }
+  refreshTableFontMetrics(): boolean {
+    return this.tableEdit?.refreshFontMetrics() ?? false
   }
 
   // ---------------------------------------------------------------------------
   // Table blocks — render <table> overlay when unfocused in hybrid mode
   // ---------------------------------------------------------------------------
 
-  private setupTableBlocks(): void {
-    const allLines = Array.from(this.root.querySelectorAll('.live-line')) as HTMLElement[]
-    this.setupTableInElements(allLines, 0, allLines.length)
-  }
-
   private setupTableBlocksInRange(startIdx: number, endIdx: number): void {
-    const allLines = Array.from(this.root.querySelectorAll('.live-line')) as HTMLElement[]
-    this.setupTableInElements(allLines, startIdx, endIdx)
-  }
-
-  private isTableLine(el: HTMLElement): boolean {
-    return TABLE_LINE_CLASSES.has(el.classList[1]) ||
-      Array.from(TABLE_LINE_CLASSES).some(c => el.classList.contains(c))
-  }
-
-  private setupTableInElements(allLines: HTMLElement[], scanStart: number, scanEnd: number): void {
-    let i = scanStart
-
-    while (i < scanEnd && i < allLines.length) {
-      const line = allLines[i]
-
-      if (line.classList.contains('live-table-header')) {
-        // Collect all lines in this table block
-        const blockLines: HTMLElement[] = [line]
-        let j = i + 1
-        while (j < allLines.length && this.isTableLine(allLines[j])) {
-          blockLines.push(allLines[j])
-          j++
-        }
-
-        // Check if any line in the block is focused (being edited)
-        const isFocused = blockLines.some(l => l.classList.contains('focused'))
-
-        if (!isFocused) {
-          // Extract table data from parsed lines
-          const startLine = parseInt(line.dataset.line || '0')
-          const tableData = this.extractTableFromDOM(blockLines)
-
-          if (tableData.headers.length > 0) {
-            const table = renderStaticTable(tableData)
-            table.contentEditable = 'false'
-            table.classList.add('veloxmd-table-overlay')
-
-            // Click on overlay → focus the block (reveals source)
-            table.addEventListener('mousedown', (e) => {
-              e.preventDefault()
-              e.stopPropagation()
-              // Show source lines, remove overlay
-              for (const bl of blockLines) bl.style.display = ''
-              table.remove()
-              // Place cursor in the header line
-              const firstLine = this.root.querySelector(`[data-line="${startLine}"]`) as HTMLElement
-              if (!firstLine) return
-              const walker = document.createTreeWalker(firstLine, NodeFilter.SHOW_TEXT)
-              const textNode = walker.nextNode()
-              if (textNode) {
-                const range = document.createRange()
-                range.setStart(textNode, 0)
-                range.collapse(true)
-                const sel = window.getSelection()
-                sel?.removeAllRanges()
-                sel?.addRange(range)
-              }
-              // Force selection change detection since the event may not fire
-              this.onSelectionChange()
-            })
-
-            // Hide source lines, show table overlay
-            for (const bl of blockLines) bl.style.display = 'none'
-            const insertBefore = blockLines[0]
-            insertBefore.parentNode?.insertBefore(table, insertBefore)
-          }
-        }
-
-        i = j
-        continue
-      }
-
-      i++
-    }
-  }
-
-  /** Extract TableModel from DOM elements (reads raw text content) */
-  private extractTableFromDOM(elements: HTMLElement[]): TableModel {
-    const lines: LiveLine[] = []
-    for (const el of elements) {
-      const raw = el.textContent || ''
-      let blockType = 'paragraph'
-      if (el.classList.contains('live-table-header')) blockType = 'table-header'
-      else if (el.classList.contains('live-table-separator')) blockType = 'table-separator'
-      else if (el.classList.contains('live-table-row')) blockType = 'table-row'
-
-      // Parse alignments from separator line
-      let tableAlignments: ('left' | 'center' | 'right' | 'default')[] | undefined
-      if (blockType === 'table-separator') {
-        tableAlignments = raw.split('|').filter(c => c.trim()).map(cell => {
-          const t = cell.trim()
-          const left = t.startsWith(':')
-          const right = t.endsWith(':')
-          if (left && right) return 'center' as const
-          if (right) return 'right' as const
-          if (left) return 'left' as const
-          return 'default' as const
-        })
-      }
-
-      lines.push({ raw, blockType, segments: [], tableAlignments } as LiveLine)
-    }
-    return extractTableData(lines)
+    setupHybridTableOverlays({
+      root: this.root,
+      parsedLines: this.parsed,
+      scanStart: startIdx,
+      scanEnd: endIdx,
+      onActivate: () => this.onSelectionChange(),
+      onEdit: (start, end, lines) => this.replaceLineRange(start, end, lines),
+      render: { ...this.renderOptions(), reuseView: undefined },
+      labels: this.labels.tables,
+    })
   }
 }

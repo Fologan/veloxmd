@@ -1,0 +1,603 @@
+/* =========================================================================
+   Lo dibujado: listas, casillas, código, avisos, propiedades, etiquetas…
+
+   El texto de la nota nunca sale del DOM. En `hybrid`, la línea con el cursor
+   (`.focused`) enseña su Markdown; las demás, su dibujo. Todo lo que se pueda
+   mide lo mismo en los dos casos, para que nada salte al mover el cursor.
+   ========================================================================= */
+
+:root {
+  --veloxmd-tok-keyword: #a626a4;
+  --veloxmd-tok-string: #3f7f36;
+  --veloxmd-tok-number: #a15c00;
+  --veloxmd-tok-comment: #7f8792;
+  --veloxmd-tok-function: #2f63d8;
+  --veloxmd-tok-type: #a06a00;
+  --veloxmd-tok-tag: #cf3d32;
+  --veloxmd-tok-attribute: #a15c00;
+  --veloxmd-tok-inserted: var(--veloxmd-green);
+  --veloxmd-tok-deleted: var(--veloxmd-red);
+  --veloxmd-mark-red: rgba(255, 95, 95, 0.38);
+  --veloxmd-mark-orange: rgba(255, 160, 60, 0.42);
+  --veloxmd-mark-yellow: rgba(255, 212, 59, 0.45);
+  --veloxmd-mark-green: rgba(80, 200, 110, 0.36);
+  --veloxmd-mark-blue: rgba(80, 160, 255, 0.34);
+  --veloxmd-mark-purple: rgba(170, 120, 255, 0.36);
+}
+
+[data-theme="dark"] {
+  --veloxmd-tok-keyword: #d78be8;
+  --veloxmd-tok-string: #98c379;
+  --veloxmd-tok-number: #e0a56a;
+  --veloxmd-tok-comment: #7d8590;
+  --veloxmd-tok-function: #79b8ff;
+  --veloxmd-tok-type: #e5c07b;
+  --veloxmd-tok-tag: #f0808a;
+  --veloxmd-tok-attribute: #e0a56a;
+}
+
+/* ---- Lo que solo es Markdown ---- */
+
+.live-static :is(.live-link-url, .live-link-title, .live-ref-label, .live-view-source, .live-size-label),
+.hybrid-mode .live-line:not(.focused) :is(.live-link-url, .live-link-title, .live-ref-label, .live-view-source, .live-size-label) {
+  display: none;
+}
+
+:is(.live-static, .hybrid-mode) .live-ref-def.live-line :is(.live-link-url, .live-ref-label) {
+  display: inline;
+}
+
+/* Editando la línea, una fórmula se escribe: el dibujo estorba. */
+.hybrid-mode .live-line.focused .live-math-view {
+  display: none;
+}
+
+/* Un desplegable dibujado no enseña sus etiquetas. */
+.live-details-toggle ~ .live-html-tag {
+  display: none;
+}
+
+/* ---- Listas ---- */
+
+/* Las guías de sangría de una lista bajan desde la marca de cada nivel. */
+:is(.live-static, .hybrid-mode) .live-line.live-list-item.veloxmd-indent-guides,
+:is(.live-static, .hybrid-mode) .live-line.live-list-continuation.veloxmd-indent-guides {
+  --veloxmd-indent-step: calc(var(--veloxmd-indent-columns, 2) * 0.5em);
+  background-origin: padding-box;
+  background-position: calc(var(--veloxmd-line-pad, 2px) + 0.33em) 0;
+}
+
+:is(.live-static, .hybrid-mode) .live-line.live-list-item,
+:is(.live-static, .hybrid-mode) .live-line.live-list-continuation {
+  padding-inline-start: calc(var(--veloxmd-line-pad, 2px) + var(--veloxmd-list-hang, 1.5em));
+  text-indent: calc(-1 * var(--veloxmd-list-hang, 1.5em));
+}
+
+:is(.live-static, .hybrid-mode) .live-line :is(.live-list-indent, .live-list-marker, .live-checkbox) {
+  display: inline-block;
+  text-indent: 0;
+  white-space: pre;
+}
+
+.live-static .live-list-indent,
+.hybrid-mode .live-list-indent {
+  width: var(--veloxmd-list-indent, 0);
+}
+
+.live-static .live-list-continuation .live-list-indent,
+.hybrid-mode .live-list-continuation .live-list-indent {
+  width: var(--veloxmd-list-hang, 1.5em);
+}
+
+.live-list-marker {
+  color: var(--veloxmd-accent);
+}
+
+.live-static .live-list-marker,
+.hybrid-mode .live-list-marker {
+  min-width: 1.5em;
+}
+
+.live-static .live-bullet,
+.hybrid-mode .live-line:not(.focused) .live-bullet {
+  position: relative;
+  color: transparent;
+}
+
+.live-static .live-bullet::before,
+.hybrid-mode .live-line:not(.focused) .live-bullet::before {
+  content: '•';
+  position: absolute;
+  inset-inline-start: 0.15em;
+  color: var(--veloxmd-accent);
+}
+
+/* ---- Tareas ---- */
+
+.live-static .live-checkbox,
+.hybrid-mode .live-line:not(.focused) .live-checkbox {
+  position: relative;
+  width: 1.5em;
+  color: transparent;
+  cursor: pointer;
+  user-select: none;
+}
+
+.live-static .live-list-marker ~ .live-checkbox,
+.hybrid-mode .live-line:not(.focused) .live-list-marker ~ .live-checkbox {
+  width: 1.4em;
+}
+
+.live-static .live-checkbox::before,
+.hybrid-mode .live-line:not(.focused) .live-checkbox::before {
+  content: '';
+  position: absolute;
+  top: calc(50% - 0.52em);
+  inset-inline-start: 0;
+  box-sizing: border-box;
+  width: 1em;
+  height: 1em;
+  border: 1.5px solid var(--veloxmd-border-bright);
+  border-radius: 4px;
+  background: transparent center / 0.72em no-repeat;
+}
+
+.live-static .live-checkbox:hover::before,
+.hybrid-mode .live-line:not(.focused) .live-checkbox:hover::before {
+  border-color: var(--veloxmd-accent);
+}
+
+.live-static .live-checked::before,
+.hybrid-mode .live-line:not(.focused) .live-checked::before {
+  border-color: var(--veloxmd-accent);
+  background-color: var(--veloxmd-accent);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='white' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 6.5 4.8 9.2 10 3'/%3E%3C/svg%3E");
+}
+
+.live-static .live-task:has(> .live-checked),
+.hybrid-mode .live-task:not(.focused):has(> .live-checked) {
+  color: var(--veloxmd-text-muted);
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, currentColor 60%, transparent);
+}
+
+/* ---- Regla ---- */
+
+.live-static .live-hr .syntax,
+.hybrid-mode .live-hr:not(.focused) .syntax {
+  color: transparent;
+}
+
+.hybrid-mode .live-hr.focused::after {
+  opacity: 0.12;
+}
+
+/* ---- Código ---- */
+
+.live-tok-keyword { color: var(--veloxmd-tok-keyword) !important; }
+.live-tok-string { color: var(--veloxmd-tok-string) !important; }
+.live-tok-number { color: var(--veloxmd-tok-number) !important; }
+.live-tok-comment { color: var(--veloxmd-tok-comment) !important; font-style: italic; }
+.live-tok-function { color: var(--veloxmd-tok-function) !important; }
+.live-tok-type { color: var(--veloxmd-tok-type) !important; }
+.live-tok-tag { color: var(--veloxmd-tok-tag) !important; }
+.live-tok-property { color: var(--veloxmd-tok-attribute) !important; }
+.live-tok-inserted { color: var(--veloxmd-tok-inserted) !important; }
+.live-tok-deleted { color: var(--veloxmd-tok-deleted) !important; }
+
+.live-code-indented {
+  white-space: pre-wrap;
+}
+
+:is(.live-static, .hybrid-mode) .live-line.live-code-fence {
+  margin-inline-start: 4px;
+  padding: 0 12px;
+  border-inline-start: 2px solid var(--veloxmd-border-bright);
+  border-radius: 0;
+  background: var(--veloxmd-surface);
+  color: var(--veloxmd-text-muted);
+  font-size: 0.78em;
+  opacity: 1;
+}
+
+:is(.live-static, .hybrid-mode) .live-line.live-code-open {
+  border-top-right-radius: 6px;
+}
+
+:is(.live-static, .hybrid-mode) .live-line.live-code-close {
+  border-bottom-right-radius: 6px;
+}
+
+.live-static .live-code-fence :is(.syntax, .live-code-lang),
+.hybrid-mode .live-code-fence:not(.focused) :is(.syntax, .live-code-lang) {
+  color: transparent;
+}
+
+.live-code-tools {
+  position: absolute;
+  inset-block: 0;
+  inset-inline: 12px 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+  user-select: none;
+}
+
+.live-blockquote .live-code-tools {
+  inset-inline-start: 16px;
+}
+
+.hybrid-mode .live-code-open.focused .live-code-language {
+  display: none;
+}
+
+.live-code-copy {
+  padding: 1px 8px;
+  border: 1px solid var(--veloxmd-border);
+  border-radius: 5px;
+  background: var(--veloxmd-surface-2);
+  color: var(--veloxmd-text-muted);
+  font: 500 11px/1.5 system-ui, sans-serif;
+  cursor: pointer;
+  margin-inline-start: auto;
+  opacity: 0;
+  pointer-events: auto;
+  transition: opacity 0.12s ease;
+}
+
+.live-code-open:hover .live-code-copy,
+.live-code-copy:focus-visible {
+  opacity: 1;
+}
+
+.live-code-copy:hover {
+  color: var(--veloxmd-text-bright);
+  border-color: var(--veloxmd-border-bright);
+}
+
+.live-html-block {
+  font-family: 'Cascadia Code', 'Fira Code', 'JetBrains Mono', Consolas, monospace;
+  font-size: 0.86em;
+}
+
+.live-html-block code {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-size: inherit;
+}
+
+/* ---- Citas y avisos ---- */
+
+.live-blockquote {
+  --veloxmd-line-pad: 16px;
+}
+
+:is(.live-static, .live-editor) .live-line.live-blockquote:is(.live-code-line, .live-code-fence) {
+  margin-inline-start: 0;
+  padding-inline-start: 16px;
+  border-radius: 0;
+}
+
+/* Dentro de un aviso, el código lleva su fondo y su borde. */
+:is(.live-static, .live-editor) .live-line.live-callout:is(.live-code-line, .live-code-fence) {
+  border-inline-start-color: var(--veloxmd-callout);
+  background: color-mix(in srgb, var(--veloxmd-callout) 14%, transparent);
+}
+
+/* La marca `>` se quita del todo: el código de dentro queda alineado. */
+.live-static .live-blockquote:not(.live-callout-title) > .syntax:first-child,
+.hybrid-mode .live-blockquote:not(.focused):not(.live-callout-title) > .syntax:first-child {
+  display: none !important;
+}
+
+.live-callout {
+  --veloxmd-callout: #4b8dff;
+  border-inline-start-color: var(--veloxmd-callout);
+  border-radius: 0;
+  background: color-mix(in srgb, var(--veloxmd-callout) 9%, transparent);
+  color: var(--veloxmd-text);
+}
+
+.live-callout[data-callout='abstract'],
+.live-callout[data-callout='info'],
+.live-callout[data-callout='todo'],
+.live-callout[data-callout='tip'] { --veloxmd-callout: #12a5a3; }
+.live-callout[data-callout='success'] { --veloxmd-callout: #23a455; }
+.live-callout[data-callout='question'],
+.live-callout[data-callout='warning'] { --veloxmd-callout: #e0801a; }
+.live-callout[data-callout='failure'],
+.live-callout[data-callout='danger'],
+.live-callout[data-callout='bug'] { --veloxmd-callout: #e2465a; }
+.live-callout[data-callout='example'] { --veloxmd-callout: #8763ee; }
+.live-callout[data-callout='quote'] { --veloxmd-callout: #8f959e; }
+
+.live-callout .syntax {
+  color: var(--veloxmd-callout);
+}
+
+.live-callout-title {
+  border-top-right-radius: 6px;
+  color: var(--veloxmd-callout);
+  font-weight: 600;
+}
+
+.live-callout:not(:has(+ .live-callout:not(.live-callout-title))) {
+  border-bottom-right-radius: 6px;
+}
+
+.live-callout.live-callout-hidden {
+  display: none;
+}
+
+.live-callout-icon {
+  display: inline-block;
+  width: 1.05em;
+  height: 1.05em;
+  margin-inline-end: 0.45em;
+  vertical-align: -0.17em;
+  background: currentColor;
+  -webkit-mask: var(--veloxmd-callout-icon) center / contain no-repeat;
+  mask: var(--veloxmd-callout-icon) center / contain no-repeat;
+}
+
+.hybrid-mode .live-callout-title.focused :is(.live-callout-icon, .live-callout-name) {
+  display: none;
+}
+
+.live-callout-fold {
+  display: inline-block;
+  float: right;
+  width: 1.4em;
+  text-align: center;
+  cursor: pointer;
+  user-select: none;
+}
+
+/* Un aviso con `+` o `-` ya tiene su flecha. */
+.live-callout-title:has(> .live-callout-fold)::before {
+  display: none;
+}
+
+.live-callout-fold::before { content: '▾'; }
+.live-callout-folded .live-callout-fold::before { content: '▸'; }
+
+.live-callout {
+  --veloxmd-callout-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 20l1-5L16 4l4 4L9 19z'/%3E%3Cpath d='M14 6l4 4'/%3E%3C/svg%3E");
+}
+.live-callout[data-callout='abstract'] {
+  --veloxmd-callout-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='5' y='4' width='14' height='17' rx='2'/%3E%3Cpath d='M9 3h6v3H9zM9 11h6M9 15h6'/%3E%3C/svg%3E");
+}
+.live-callout[data-callout='info'] {
+  --veloxmd-callout-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 11v5M12 8v.01'/%3E%3C/svg%3E");
+}
+.live-callout[data-callout='todo'],
+.live-callout[data-callout='success'] {
+  --veloxmd-callout-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M8 12.5l3 3 5-6'/%3E%3C/svg%3E");
+}
+.live-callout[data-callout='tip'] {
+  --veloxmd-callout-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 18h6M10 21h4M8 14a6 6 0 1 1 8 0c-.7.7-1 1.3-1 2H9c0-.7-.3-1.300-1-2z'/%3E%3C/svg%3E");
+}
+.live-callout[data-callout='question'] {
+  --veloxmd-callout-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M9.500 9.500a2.500 2.500 0 1 1 3.500 2.300c-.7.3-1 .8-1 1.500M12 16.500v.01'/%3E%3C/svg%3E");
+}
+.live-callout[data-callout='warning'] {
+  --veloxmd-callout-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 4 2.500 20h19zM12 10v4M12 17v.01'/%3E%3C/svg%3E");
+}
+.live-callout[data-callout='failure'] {
+  --veloxmd-callout-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 6l12 12M18 6 6 18'/%3E%3C/svg%3E");
+}
+.live-callout[data-callout='danger'] {
+  --veloxmd-callout-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M13 3 5 14h6l-1 7 8-11h-6z'/%3E%3C/svg%3E");
+}
+.live-callout[data-callout='bug'] {
+  --veloxmd-callout-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='8' y='8' width='8' height='12' rx='4'/%3E%3Cpath d='M9 8a3 3 0 0 1 6 0M8 12H4M20 12h-4M8 16l-3 2M16 16l3 2M8 9 5 7M16 9l3-2'/%3E%3C/svg%3E");
+}
+.live-callout[data-callout='example'] {
+  --veloxmd-callout-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 6h11M9 12h11M9 18h11M4.500 6v.01M4.500 12v.01M4.500 18v.01'/%3E%3C/svg%3E");
+}
+.live-callout[data-callout='quote'] {
+  --veloxmd-callout-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10 7H5v6h5zM10 13c0 3-1.500 4-4 5M19 7h-5v6h5zM19 13c0 3-1.500 4-4 5'/%3E%3C/svg%3E");
+}
+
+/* ---- Propiedades ---- */
+
+:is(.live-static, .hybrid-mode):not(.live-properties-source) .live-frontmatter {
+  font-size: 0.9em;
+  background: color-mix(in srgb, var(--veloxmd-text-muted) 6%, transparent);
+  border-radius: 0;
+  padding: 0 12px;
+}
+
+:is(.live-static, .hybrid-mode):not(.live-properties-source) .live-frontmatter-open {
+  border-radius: 8px 8px 0 0;
+}
+
+:is(.live-static, .hybrid-mode):not(.live-properties-source) .live-frontmatter-close {
+  border-radius: 0 0 8px 8px;
+}
+
+.live-properties-heading {
+  display: none;
+}
+
+:is(.live-static, .hybrid-mode):not(.live-properties-source) .live-frontmatter-open:not(.focused) .live-properties-heading {
+  position: absolute;
+  inset: 0;
+  display: block;
+  padding: 0 12px;
+  color: var(--veloxmd-text-muted);
+  font-weight: 600;
+  cursor: pointer;
+  user-select: none;
+}
+
+.live-properties-heading::after {
+  content: ' ▾';
+  opacity: 0;
+}
+
+.live-frontmatter-open:hover .live-properties-heading::after,
+:is(.live-properties-folded, .veloxmd-folded) .live-properties-heading::after {
+  opacity: 0.8;
+}
+
+:is(.live-properties-folded, .veloxmd-folded) .live-properties-heading::after {
+  content: ' ▸';
+}
+
+:is(.live-static, .hybrid-mode):not(.live-properties-source) .live-frontmatter:not(.focused):is(.live-frontmatter-open, .live-frontmatter-close) .syntax {
+  display: inline;
+  color: transparent;
+}
+
+:is(.live-static, .hybrid-mode):not(.live-properties-source) .live-frontmatter-close:not(.focused) {
+  min-height: 0;
+  height: 8px;
+  overflow: hidden;
+}
+
+.live-property-key {
+  color: var(--veloxmd-text-muted);
+}
+
+:is(.live-static, .hybrid-mode):not(.live-properties-source) .live-property-key {
+  display: inline-block;
+  min-width: 9em;
+}
+
+:is(.live-static, .hybrid-mode):not(.live-properties-source).live-properties-folded .live-frontmatter:not(.focused):not(.live-frontmatter-open),
+:is(.live-static, .hybrid-mode).live-properties-hidden .live-frontmatter:not(.focused) {
+  display: none;
+}
+
+:is(.live-static, .hybrid-mode).live-properties-folded .live-frontmatter-open,
+:is(.live-static, .hybrid-mode) .live-frontmatter-open.veloxmd-folded {
+  border-radius: 8px;
+}
+
+/* La cabecera de las propiedades ya tiene su flecha. */
+.hybrid-mode:not(.live-properties-source) .live-frontmatter-open:not(.focused):is(::before, ::after) {
+  display: none;
+}
+
+:is(.live-static, .hybrid-mode):not(.live-properties-source) .live-property-list:not(.focused) .live-property-value {
+  margin-inline-end: 6px;
+  padding: 0.08em 0.6em;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--veloxmd-text-muted) 15%, transparent);
+}
+
+/* ---- Etiquetas, bloques, notas al pie, comentarios ---- */
+
+.live-tag {
+  padding: 0.08em 0.5em;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--veloxmd-accent) 13%, transparent);
+  color: var(--veloxmd-accent);
+  font-size: 0.9em;
+}
+
+.live-block-id {
+  color: var(--veloxmd-text-muted);
+  font-size: 0.85em;
+  opacity: 0.6;
+}
+
+.live-footnote-ref.is-missing {
+  color: var(--veloxmd-red);
+}
+
+.live-footnote-inline {
+  color: var(--veloxmd-text-muted);
+  font-size: 0.9em;
+}
+
+.live-static .live-footnote-label::after,
+.hybrid-mode .live-line:not(.focused) .live-footnote-label::after {
+  content: '. ';
+}
+
+.live-comment-text {
+  color: var(--veloxmd-text-muted);
+  font-style: italic;
+  opacity: 0.75;
+}
+
+.live-line.live-comment {
+  color: var(--veloxmd-text-muted);
+  opacity: 1;
+}
+
+.live-static :is(.live-comment, .live-comment-text) {
+  display: none;
+}
+
+/* ---- Resaltados de color ---- */
+
+.live-line mark,
+.veloxmd-table mark {
+  padding: 1px 0;
+  border-radius: 2px;
+}
+
+mark.live-highlight-red { background: var(--veloxmd-mark-red) !important; color: inherit !important; }
+mark.live-highlight-orange { background: var(--veloxmd-mark-orange) !important; color: inherit !important; }
+mark.live-highlight-yellow { background: var(--veloxmd-mark-yellow) !important; color: inherit !important; }
+mark.live-highlight-green { background: var(--veloxmd-mark-green) !important; color: inherit !important; }
+mark.live-highlight-blue { background: var(--veloxmd-mark-blue) !important; color: inherit !important; }
+mark.live-highlight-purple { background: var(--veloxmd-mark-purple) !important; color: inherit !important; }
+
+/* ---- Dibujos de la app ---- */
+
+.live-view {
+  text-indent: 0;
+  user-select: none;
+}
+
+.live-view.is-broken {
+  color: var(--veloxmd-text-muted);
+  font-size: 0.9em;
+  line-height: 1.5;
+}
+
+.live-image-missing {
+  display: inline-block;
+  padding: 2px 8px;
+  border: 1px dashed var(--veloxmd-border-bright);
+  border-radius: 5px;
+}
+
+.live-embed-view {
+  display: block;
+  margin: 4px 0;
+}
+
+.live-math-view {
+  cursor: text;
+}
+
+.live-math-block-view {
+  display: block;
+  overflow-x: auto;
+  text-align: center;
+}
+
+/* ---- De derecha a izquierda ---- */
+
+/* El código, las fórmulas y las tablas dibujadas con caracteres siempre van de izquierda a derecha. */
+[dir='rtl'] :is(.live-code-line, .live-code-fence, .live-math-view, [class*='live-table-']) {
+  direction: ltr;
+}
+
+/* ---- Solo lectura ---- */
+
+.veloxmd-readonly :is(.veloxmd-table-handle, .veloxmd-table-add, .veloxmd-visual-source-button) {
+  display: none;
+}
+
+.veloxmd-readonly .live-checkbox {
+  pointer-events: none;
+}

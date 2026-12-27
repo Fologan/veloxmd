@@ -1,0 +1,60 @@
+/* Ortografía: subrayado ondulado sin tocar el DOM (CSS Custom Highlight API). */
+::highlight(veloxmd-spell) {
+  text-decoration: underline wavy var(--veloxmd-spell-color, #e5484d);
+  text-decoration-skip-ink: none;
+  text-underline-offset: 3px;
+}
+
+.veloxmd-wrapper {
+  position: relative;
+}
+
+.veloxmd-spell-menu {
+  position: absolute;
+  z-index: 50;
+  min-width: 180px;
+  padding: 4px;
+  border: 1px solid var(--veloxmd-border-bright, rgba(255, 255, 255, 0.14));
+  border-radius: 8px;
+  background: var(--veloxmd-popup-bg, #1c1c24);
+  backdrop-filter: blur(14px);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+  font-family: var(--veloxmd-ui-font);
+  font-size: 14px;
+  line-height: 1.4;
+  white-space: normal;
+}
+
+.veloxmd-spell-menu button {
+  display: block;
+  width: 100%;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--veloxmd-text, #e6e6ee);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.veloxmd-spell-menu button:hover,
+.veloxmd-spell-menu button:focus-visible {
+  background: var(--veloxmd-accent-soft, rgba(88, 166, 255, 0.16));
+  outline: none;
+}
+
+.veloxmd-spell-menu-suggestion {
+  font-weight: 600;
+}
+
+.veloxmd-spell-menu-empty {
+  padding: 6px 10px;
+  color: var(--veloxmd-text-muted, #9a9aa8);
+}
+
+.veloxmd-spell-menu-separator {
+  height: 1px;
+  margin: 4px 2px;
+  background: var(--veloxmd-border, rgba(255, 255, 255, 0.08));
+}

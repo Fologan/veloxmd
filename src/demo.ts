@@ -82,15 +82,11 @@ Thanks to everyone who made this release possible. Special mention to the docs t
 
 const root = document.getElementById('editor-root')!
 const editor = new LiveEditorPlus(root, {
+  value: DEFAULT_DOC,
+  viewMode: 'hybrid',
   toolbar: true,
-  onChange: (text) => {
-    const counter = document.getElementById('char-count')
-    if (counter) counter.textContent = `${text.length} chars`
-  },
+  spellChecker: 'browser',
 })
-
-// Load default document
-editor.setValue(DEFAULT_DOC)
 
 // Load sample button — loads full markdown reference to test all features
 const loadBtn = document.getElementById('load-sample')

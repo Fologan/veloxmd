@@ -1,0 +1,85 @@
+/* Comodidades del editor: discretas, sin tocar el texto. */
+
+/* Línea activa */
+.live-editor .live-line.veloxmd-active-line {
+  background-color: var(--veloxmd-active-line-bg, color-mix(in srgb, var(--veloxmd-accent, #58a6ff) 6%, transparent));
+}
+
+/* Coincidencias de la selección y pareja de corchetes (CSS Custom Highlight API) */
+::highlight(veloxmd-selection-match) {
+  background-color: var(--veloxmd-selection-match-bg, color-mix(in srgb, var(--veloxmd-accent, #58a6ff) 22%, transparent));
+}
+
+::highlight(veloxmd-bracket-match) {
+  background-color: var(--veloxmd-bracket-match-bg, color-mix(in srgb, var(--veloxmd-green, #3fb950) 28%, transparent));
+}
+
+::highlight(veloxmd-bracket-nomatch) {
+  background-color: var(--veloxmd-bracket-nomatch-bg, color-mix(in srgb, var(--veloxmd-red, #ff7b72) 30%, transparent));
+}
+
+/* Guías de sangría: fondo de la línea, una raya de 1px por nivel */
+.live-editor .live-line.veloxmd-indent-guides {
+  background-image: repeating-linear-gradient(
+    to var(--veloxmd-inline-end, right),
+    var(--veloxmd-indent-guide-color, color-mix(in srgb, var(--veloxmd-text-muted, #7d8590) 28%, transparent)) 0 1px,
+    transparent 1px var(--veloxmd-indent-step, 2em)
+  );
+  background-size: calc(var(--veloxmd-indent-levels, 0) * var(--veloxmd-indent-step, 2em)) 100%;
+  background-repeat: no-repeat;
+  background-origin: content-box;
+  background-clip: border-box;
+}
+
+[dir='rtl'] .live-line.veloxmd-indent-guides {
+  --veloxmd-inline-end: left;
+  background-position: right;
+}
+
+/* Ancho legible */
+.live-editor.veloxmd-readable {
+  max-width: var(--veloxmd-readable-width, 700px);
+  margin-inline-start: auto;
+  margin-inline-end: auto;
+}
+
+/* Números de línea */
+.veloxmd-wrapper.veloxmd-with-line-numbers {
+  position: relative;
+}
+
+.veloxmd-wrapper.veloxmd-with-line-numbers > .live-editor {
+  padding-inline-start: calc(var(--veloxmd-gutter-width, 3.5ch) + 1.6em);
+}
+
+.veloxmd-wrapper.veloxmd-with-line-numbers > .live-editor.veloxmd-readable {
+  max-width: calc(var(--veloxmd-readable-width, 700px) + var(--veloxmd-gutter-width, 3.5ch) + 1.6em);
+}
+
+.veloxmd-line-numbers {
+  position: absolute;
+  top: 0;
+  width: var(--veloxmd-gutter-width, 3.5ch);
+  pointer-events: none;
+  user-select: none;
+  font-family: 'Cascadia Code', 'Fira Code', 'JetBrains Mono', 'SF Mono', Consolas, monospace;
+  font-size: 0.8em;
+  font-variant-numeric: tabular-nums;
+  color: var(--veloxmd-text-muted, #7d8590);
+}
+
+.veloxmd-line-number {
+  position: absolute;
+  inset-inline-end: 0;
+  inset-inline-start: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding-inline-end: 0.5ch;
+  opacity: 0.55;
+}
+
+.veloxmd-line-number.is-active {
+  color: var(--veloxmd-text, #c9d1d9);
+  opacity: 1;
+}

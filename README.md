@@ -1,12 +1,13 @@
 # VeloxMD
 
-In-place markdown editor for the web. Zero dependencies. ~2KB gzipped.
+A Markdown editor that renders **in place, as you type**. No split view: the line you are on shows its Markdown, everything else shows the result.
 
-The text formats itself as you type — no split view, no separate preview pane. Markdown syntax markers stay in the DOM but fade to near-invisible, so what you see is what you get.
+- Vanilla TypeScript, **zero dependencies**. Works with any framework, or none.
+- Your text is never rewritten: what you get from `getValue()` is exactly what was typed.
+- Tables, folding, multiple cursors, search, `[[wikilinks]]`, callouts, properties, images, right-to-left text.
+- Fast: about 5 ms per key in a normal note, and still usable at 1 MB.
 
-**[Live Demo](https://veloxmd.vercel.app)**
-
-> **Alpha** — API may change between minor versions.
+[Demo](https://veloxmd.vercel.app) · [Changelog](CHANGELOG.md)
 
 ## Install
 
@@ -14,242 +15,166 @@ The text formats itself as you type — no split view, no separate preview pane.
 npm install veloxmd
 ```
 
-## Quick Start
-
-### Basic Editor
-
-```ts
-import { LiveEditor } from 'veloxmd'
-import 'veloxmd/styles.css'
-
-const editor = new LiveEditor(document.getElementById('editor'))
-editor.setValue('# Hello **world**')
-```
-
-### Full-Featured Editor with Toolbar
-
 ```ts
 import { LiveEditorPlus } from 'veloxmd'
 import 'veloxmd/styles.css'
 
-const editor = new LiveEditorPlus(document.getElementById('editor'), {
+const editor = new LiveEditorPlus(document.getElementById('editor')!, {
+  value: '# Hello **world**',
+  viewMode: 'hybrid',
   toolbar: true,
-  onChange: (text) => console.log('Content changed:', text.length, 'chars'),
-  placeholder: 'Start writing...',
+  onChange: (markdown) => save(markdown),
 })
-
-editor.setValue('# Hello **world**')
 ```
 
-### Static Viewer (read-only)
+Call `editor.destroy()` when you are done with it.
+
+### React
+
+```tsx
+import { useEffect, useRef } from 'react'
+import { LiveEditorPlus } from 'veloxmd'
+import 'veloxmd/styles.css'
+
+export function MarkdownEditor({ initial, onChange }: { initial: string; onChange(text: string): void }) {
+  const holder = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const editor = new LiveEditorPlus(holder.current!, { value: initial, viewMode: 'hybrid', onChange })
+    return () => editor.destroy()
+  }, [])
+  return <div ref={holder} />
+}
+```
+
+### Read-only view
 
 ```ts
 import { LiveViewer } from 'veloxmd'
-import 'veloxmd/styles.css'
 
-const viewer = new LiveViewer(document.getElementById('preview'))
-viewer.setValue('# Hello **world**')
+const viewer = new LiveViewer(document.getElementById('preview')!)
+viewer.setValue('# Document')
 ```
 
-Same CSS, same styling — but no `contenteditable`, no event listeners, no undo stack. One-pass render, zero runtime overhead.
+## Views
 
-## View Modes
+| View | How | What you see |
+| --- | --- | --- |
+| `hybrid` | `LiveEditorPlus` | The result, with the Markdown of the line you are editing |
+| `source` | `LiveEditorPlus` | Markdown, lightly styled |
+| static | `LiveViewer` | The result, not editable |
 
-VeloxMD has three ways to display markdown:
+Switch at any time with `editor.setViewMode('source')`; the cursor and the scroll stay where they were.
 
-| Mode | Class | What you see |
-|------|-------|-------------|
-| **Source** | `LiveEditorPlus` | Full editor with live formatting. Headings scale up, bold/italic render in place, and syntax markers (`#`, `**`, etc.) stay visible alongside the formatted text. The focused line brightens markers for clarity. |
-| **Hybrid** | `LiveEditorPlus` + `setViewMode('hybrid')` | Same live formatting, but syntax markers collapse to zero-width on unfocused lines and expand with animation on focus — a clean reading experience that reveals markdown on demand. |
-| **Static** | `LiveViewer` | Read-only rendered output. No syntax markers, no editing, no runtime overhead. |
+## Options
 
-Source mode is what makes VeloxMD unique — it's not a plain-text editor with a preview pane. The text formats itself as you type while keeping every markdown character editable in place.
+Everything is optional.
+
+| Option | Default | |
+| --- | --- | --- |
+| `value` | `''` | Initial text |
+| `viewMode` | `'source'` | `'hybrid'` or `'source'` |
+| `toolbar` | `false` | Formatting toolbar |
+| `locale` | `'en'` | `'en'` or `'es'` |
+| `labels` | | Change single texts, e.g. `{ general: { placeholder: 'Write…' } }` |
+| `onChange(text)` | | The text changed |
+| `onStats(stats)` | | Words and characters, once typing stops |
+| `editable` | `true` | `false` to only read, select and copy |
+| `direction` | `'ltr'` | `'rtl'` for Arabic, Hebrew… |
+| `smartLists`, `autoPairBrackets`, `autoPairMarkdown`, `convertHtml`, `foldHeadings`, `foldIndent` | `true` | Typing and folding behavior |
+| `comfort` | | `lineNumbers`, `readableLineLength`, `indentGuides`, `activeLine`, `tabSize`, `useTab`… |
+| `spellChecker` | | `'browser'`, or an object with `check`, `suggest` and `addWord` |
+| `contextMenu` | `true` | Right-click menu |
+
+Change most of them later: `editor.setOptions({ editable: false, comfort: { lineNumbers: true } })`.
+
+With `spellChecker: 'browser'`, Shift + right-click opens the browser's menu with its suggestions.
+
+## Connect it to your app
+
+The editor knows nothing about your files. You tell it what it needs:
 
 ```ts
-// Switch between source and hybrid at runtime
-editor.setViewMode('hybrid')
-editor.setViewMode('source')
+const editor = new LiveEditorPlus(element, {
+  viewMode: 'hybrid',
+
+  // Draw what only your app can resolve.
+  hooks: {
+    imageUrl: async (target) => `/files/${encodeURIComponent(target)}`,
+    renderMath: (holder, tex, display) => { holder.innerHTML = renderTex(tex, display) },
+    renderEmbed: (holder, { target }) => { holder.textContent = `Note: ${target}` },
+    renderBlock: (holder, { language, content }) => drawDiagram(holder, language, content),
+  },
+
+  // Suggestions for [[…]] and #…
+  completionSource: {
+    notes: async (query) => findNotes(query).map((note) => ({ title: note.title, path: note.path })),
+    headings: async (note, query) => findHeadings(note, query),
+    tags: async (query) => findTags(query),
+  },
+
+  // Pasted or dropped files: store them and return their path.
+  saveAttachment: async (file) => upload(file),
+})
+
+editor.setLinkHandlers({
+  open: (link, { newTab }) => openNote(link.target + link.subpath, newTab),
+  openExternal: (url) => window.open(url, '_blank', 'noopener'),
+})
 ```
 
-## How It Works
+If something your hooks draw changes outside the note, call `editor.refreshViews()`.
 
-VeloxMD uses **character parity** — a design principle where every raw markdown character stays in the DOM. Syntax markers like `#`, `**`, `*`, `` ` `` are not removed; they're wrapped in `<span class="syntax">` and dimmed with CSS opacity.
-
-This means the flat character offset in your raw text always matches the flat offset in the DOM. Cursor save/restore after re-rendering becomes trivial — no complex position mapping needed. The entire cursor system is ~50 lines of code.
-
-The editor uses `contenteditable` with full re-rendering on each keystroke. Because every character has a 1:1 DOM representation, this "naive" approach just works, and the codebase stays small.
-
-### Hybrid Mode
-
-In hybrid mode, syntax spans on unfocused lines collapse to `width: 0` via CSS transitions. The `HybridController` measures text widths using an offscreen canvas (`measureText`) so the CSS can animate between collapsed and expanded states. Click correction compensates for the layout shift — when you click a collapsed line, the controller maps the visual click position to the correct character offset in the expanded layout.
-
-## Markdown Support
-
-| Feature | `LiveEditor` | `LiveEditorPlus` |
-|---|:---:|:---:|
-| Headings (`#` to `######`) | ✓ | ✓ |
-| Bold, Italic, Bold-Italic | ✓ | ✓ |
-| Strikethrough (`~~`) | ✓ | ✓ |
-| Inline code | ✓ | ✓ |
-| Links `[text](url)` | ✓ | ✓ |
-| Images `![alt](url)` | ✓ | ✓ |
-| Blockquotes (nested) | ✓ | ✓ |
-| Ordered & unordered lists | ✓ | ✓ |
-| Code blocks (fenced) | ✓ | ✓ |
-| Horizontal rules | ✓ | ✓ |
-| Escape sequences | ✓ | ✓ |
-| Tables | | ✓ |
-| Task lists | | ✓ |
-| Footnotes | | ✓ |
-| Autolinks (`<url>`) | | ✓ |
-| Reference links | | ✓ |
-| HTML inline (`<kbd>`, `<mark>`, `<u>`) | | ✓ |
-| Superscript / Subscript | | ✓ |
-| Math (`$...$`) | | ✓ |
-| Highlight (`==..==`) | | ✓ |
-| `<details>` / `<summary>` | | ✓ |
-| Hard breaks | | ✓ |
-| HTML comments | | ✓ |
-| Alt heading syntax (`===`, `---`) | | ✓ |
-| Image preview | | ✓ |
-| Hybrid view mode | | ✓ |
-
-## Toolbar
-
-Enable a native formatting toolbar by passing `toolbar: true` in options. No external dependencies — all buttons are text/unicode with a single SVG for the link icon.
+### Several documents, one editor
 
 ```ts
-const editor = new LiveEditorPlus(container, { toolbar: true })
+editor.open(text, 'notes/today.md')
 ```
 
-The toolbar includes: Undo/Redo, Headings (dropdown H1-H6), Bold, Italic, Underline, Strikethrough, Highlight, Inline Code, Link, Image, Table, Horizontal Rule, Bullet List, Ordered List, Task List, Blockquote, Code Block, Details/Summary, Superscript, Subscript, Math, and Footnote.
+Each key keeps its own undo history, cursor and folds.
 
-### Smart Insertion
+### Commands
 
-Toolbar buttons and keyboard shortcuts detect whether text is selected:
+```ts
+import { editorCommands } from 'veloxmd'
 
-- **Text selected** — wraps the selection (e.g. select "hello" + click Bold → `**hello**`)
-- **No selection** — inserts a placeholder with the text pre-selected for immediate typing
-
-### Keyboard Shortcuts
-
-| Shortcut | Action |
-|----------|--------|
-| Ctrl+B | Bold |
-| Ctrl+I | Italic |
-| Ctrl+U | Underline |
-| Ctrl+E | Inline code |
-| Ctrl+K | Link |
-| Ctrl+Shift+X | Strikethrough |
-| Ctrl+Shift+K | Code block |
-| Ctrl+Shift+Q | Blockquote |
-| Ctrl+Shift+O | Ordered list |
-| Ctrl+Shift+U | Unordered list |
-| Ctrl+Shift+H | Horizontal rule |
-
-### Toolbar Theming
-
-The toolbar uses its own set of CSS custom properties for easy customization:
-
-```css
-.my-editor-container {
-  --veloxmd-toolbar-bg: #ffffff;
-  --veloxmd-toolbar-border: #e1e4e8;
-  --veloxmd-toolbar-text: #24292e;
-  --veloxmd-toolbar-button-hover: #f0f1f3;
-  --veloxmd-toolbar-button-active: #e1e4e8;
-  --veloxmd-toolbar-separator: #d1d5da;
-  --veloxmd-toolbar-radius: 6px;
-  --veloxmd-toolbar-dropdown-bg: #ffffff;
-  --veloxmd-toolbar-dropdown-shadow: 0 2px 8px rgba(0,0,0,0.12);
-}
+editorCommands() // [{ id: 'editor:toggle-bold', name: 'Bold', shortcut: 'Ctrl+B' }, …]
+editor.runCommand('editor:toggle-bold')
 ```
 
-The toolbar is responsive — buttons that overflow are automatically moved to a `⋯` overflow menu.
+Build your own toolbar, menu or palette with them. Pass `commands: { 'app:export': () => exportNote() }` to add yours.
+
+### Main methods
+
+`getValue` · `setValue` · `open` · `setText` · `insert` · `edit` · `select` · `getSelection` · `focus` · `coordsAt` · `runCommand` · `setViewMode` · `setOptions` · `openSearch` · `foldAll` · `unfoldAll` · `getStats` · `refreshViews` · `moveTo` · `destroy`
+
+Everything is typed; your editor's autocompletion is the full reference.
 
 ## Theming
 
-VeloxMD uses CSS custom properties prefixed with `--veloxmd-`. Override them to match your app's design:
+Override the CSS variables on `:root` or any container, and add `data-theme="dark"` to an ancestor for the dark theme:
 
 ```css
-.my-editor-container {
-  --veloxmd-bg: #1a1a2e;
-  --veloxmd-text: #eaeaea;
-  --veloxmd-text-bright: #ffffff;
-  --veloxmd-text-muted: #888;
-  --veloxmd-syntax: #555;
-  --veloxmd-accent: #e94560;
-  --veloxmd-green: #0f3460;
-  --veloxmd-purple: #a855f7;
-  --veloxmd-red: #ef4444;
-  --veloxmd-orange: #f97316;
-  --veloxmd-surface: #16213e;
-  --veloxmd-surface-2: #1a1a2e;
-  --veloxmd-border: #333;
-  --veloxmd-border-bright: #444;
+:root {
+  --veloxmd-accent: #7c3aed;
+  --veloxmd-text: #1f2328;
+  --veloxmd-surface: #f6f8fa;
+  --veloxmd-readable-width: 760px;
 }
 ```
 
-A built-in dark theme is available by setting `data-theme="dark"` on any ancestor element.
+## Development
 
-## API
-
-### `LiveEditor` / `LiveEditorPlus`
-
-```ts
-new LiveEditor(container: HTMLElement, options?: EditorOptions)
-new LiveEditorPlus(container: HTMLElement, options?: EditorOptions)
-
-interface EditorOptions {
-  onChange?: (text: string) => void  // fires on every content change
-  placeholder?: string              // placeholder text when editor is empty
-  toolbar?: boolean                 // show formatting toolbar (default: false)
-}
-
-editor.setValue(markdown: string): void
-editor.getValue(): string
-editor.setViewMode(mode: 'source' | 'hybrid'): void
-editor.getViewMode(): 'source' | 'hybrid'
-editor.onChange(callback: (text: string) => void): void
-editor.insert(text: string): void                              // insert at cursor
-editor.toggleInline(before: string, after: string, placeholder: string): void  // wrap selection or insert
-editor.toggleBlock(prefix: string): void                       // toggle line prefix
-editor.insertTemplate(template: string): void                  // insert multi-line template
-editor.undo(): void
-editor.redo(): void
-editor.destroy(): void
+```bash
+npm install
+npm run dev      # demo
+npm test
+npm run build
 ```
 
-### `LiveViewer`
+`src/` and `test/` are synced from the app where VeloxMD is developed, so accepted pull requests are applied there first and come back with the next release.
 
-```ts
-new LiveViewer(container: HTMLElement)
-
-viewer.setValue(markdown: string): void
-viewer.destroy(): void
-```
-
-### Parsers
-
-```ts
-import { parseLiveDocument, parseLiveDocumentPlus } from 'veloxmd'
-
-const lines = parseLiveDocument(['# Hello', '', '**Bold** text'])
-// Returns LiveLine[] with block types and inline segments
-```
-
-### Cursor Utilities
-
-```ts
-import { getFlatOffset, setFlatOffset } from 'veloxmd'
-
-// Convert DOM position -> flat character offset
-const offset = getFlatOffset(container, node, nodeOffset)
-
-// Convert flat offset -> DOM position
-const pos = setFlatOffset(container, 42)
-```
+To release, push a tag that matches the version in `package.json` (`v0.2.0`). GitHub Actions tests it and publishes it to npm.
 
 ## License
 
-[MIT](LICENSE) - Fologan
+[MIT](LICENSE) © Fologan

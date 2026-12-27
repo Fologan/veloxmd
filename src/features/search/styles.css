@@ -1,0 +1,124 @@
+/* Buscar y reemplazar: coincidencias sin tocar el DOM (CSS Custom Highlight API). */
+::highlight(veloxmd-search) {
+  background-color: var(--veloxmd-search-match, rgba(255, 196, 0, 0.28));
+}
+
+::highlight(veloxmd-search-current) {
+  background-color: var(--veloxmd-search-current, rgba(255, 140, 0, 0.6));
+  color: var(--veloxmd-text-bright, inherit);
+}
+
+.veloxmd-wrapper {
+  position: relative;
+}
+
+.veloxmd-search {
+  position: absolute;
+  top: 8px;
+  right: 16px;
+  z-index: 40;
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  max-width: calc(100% - 32px);
+  padding: 4px;
+  border: 1px solid var(--veloxmd-border-bright, rgba(127, 127, 127, 0.3));
+  border-radius: 8px;
+  background: var(--veloxmd-popup-bg, #1c1c24);
+  backdrop-filter: blur(14px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+  color: var(--veloxmd-text, inherit);
+  font-family: var(--veloxmd-ui-font);
+  font-size: 13px;
+  line-height: 1.4;
+  white-space: normal;
+}
+
+.veloxmd-search-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.veloxmd-search-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.veloxmd-search-row[hidden] {
+  display: none;
+}
+
+.veloxmd-search-input {
+  width: 200px;
+  min-width: 80px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--veloxmd-border, rgba(127, 127, 127, 0.25));
+  border-radius: 5px;
+  background: var(--veloxmd-bg, transparent);
+  color: inherit;
+  font: inherit;
+  outline: none;
+}
+
+.veloxmd-search-input:focus {
+  border-color: var(--veloxmd-accent, #58a6ff);
+}
+
+.veloxmd-search.is-invalid .veloxmd-search-input[aria-invalid='true'],
+.veloxmd-search.is-empty .veloxmd-search-row:first-child .veloxmd-search-input {
+  border-color: var(--veloxmd-red, #e5484d);
+}
+
+.veloxmd-search-count {
+  min-width: 72px;
+  padding: 0 6px;
+  color: var(--veloxmd-text-muted, #9a9aa8);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.veloxmd-search.is-invalid .veloxmd-search-count {
+  color: var(--veloxmd-red, #e5484d);
+}
+
+.veloxmd-search-button {
+  min-width: 26px;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.veloxmd-search-button:hover,
+.veloxmd-search-button:focus-visible {
+  background: var(--veloxmd-accent-soft, rgba(127, 127, 127, 0.16));
+  outline: none;
+}
+
+.veloxmd-search-toggle {
+  font-family: var(--veloxmd-font-mono, ui-monospace, monospace);
+  font-size: 12px;
+}
+
+.veloxmd-search-toggle.is-active {
+  border-color: var(--veloxmd-accent, #58a6ff);
+  color: var(--veloxmd-accent, #58a6ff);
+}
+
+.veloxmd-search-expand {
+  align-self: stretch;
+  height: auto;
+  min-width: 18px;
+  padding: 0 2px;
+}

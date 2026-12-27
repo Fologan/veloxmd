@@ -2,67 +2,71 @@
 // Toolbar — VeloxMD editor toolbar (config-driven, zero per-button listeners)
 // =============================================================================
 
-// [action, innerHTML, title, group] — group number drives separator placement
-type BtnCfg = [string, string, string, number]
+import { listenOutside } from './dom-env.js'
+import { TABLE_DEFAULT_TEMPLATE } from './features/tables/line.js'
+import { DEFAULT_TOOLBAR_LABELS, type ToolbarLabels } from './toolbar-labels.js'
+
+// [acción, contenido, atajo, grupo] — el grupo decide dónde van los separadores.
+// El nombre de cada botón sale de `ToolbarLabels[acción]`.
+type BtnCfg = [keyof ToolbarLabels, string, string, number]
 
 const BUTTONS: BtnCfg[] = [
-  ['undo',         '↩',          'Undo (Ctrl+Z)',   1],
-  ['redo',         '↪',          'Redo (Ctrl+Y)',   1],
-  ['heading',      'H▾',         'Heading',         2], // dropdown trigger
-  ['bold',         '<b>B</b>',   'Bold (Ctrl+B)',   3],
-  ['italic',       '<i>I</i>',   'Italic (Ctrl+I)', 3],
-  ['underline',    '<u>U</u>',   'Underline (Ctrl+U)', 3],
-  ['strikethrough','<s>S</s>',   'Strikethrough (Ctrl+Shift+X)', 3],
-  ['highlight',    '🖍',          'Highlight',       3],
-  ['code-inline',  '&lt;/&gt;', 'Inline Code (Ctrl+E)',     3],
-  ['link',         '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 13a5 5 0 0 0 8 1l4-4a1 1 0 0 0-7-7l-2 2m3 6a5 5 0 0 0-8-1l-4 4a1 1 0 0 0 7 7l2-2"></path></svg>', 'Link (Ctrl+K)', 4],
-  ['image',        '🖼',          'Image',           4],
-  ['table',        '⊞',          'Table',           4],
-  ['hr',           '—',          'Horizontal Rule (Ctrl+Shift+H)', 4],
-  ['ul',           '•',          'Bullet List (Ctrl+Shift+U)',     5],
-  ['ol',           '1.',         'Numbered List (Ctrl+Shift+O)',   5],
-  ['task',         '☐',          'Task List',       5],
-  ['blockquote',   '❝',          'Blockquote (Ctrl+Shift+Q)',      6],
-  ['code-block',   '{}',         'Code Block (Ctrl+Shift+K)',      6],
-  ['details',      '▶',          'Details',         6],
-  ['superscript',  'X²',         'Superscript',     7],
-  ['subscript',    'X₂',         'Subscript',       7],
-  ['math',         '∑',          'Math',            7],
-  ['footnote',     '¹',          'Footnote',        7],
+  ['undo',         '↩',          'Ctrl+Z',   1],
+  ['redo',         '↪',          'Ctrl+Y',   1],
+  ['heading',      'H▾',         '',         2], // dropdown trigger
+  ['bold',         '<b>B</b>',   'Ctrl+B',   3],
+  ['italic',       '<i>I</i>',   'Ctrl+I', 3],
+  ['underline',    '<u>U</u>',   'Ctrl+U', 3],
+  ['strikethrough','<s>S</s>',   'Ctrl+Shift+X', 3],
+  ['highlight',    '🖍',          'Ctrl+Shift+M', 3],
+  ['code-inline',  '&lt;/&gt;', 'Ctrl+E',     3],
+  ['link',         '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 13a5 5 0 0 0 8 1l4-4a1 1 0 0 0-7-7l-2 2m3 6a5 5 0 0 0-8-1l-4 4a1 1 0 0 0 7 7l2-2"></path></svg>', 'Ctrl+K', 4],
+  ['image',        '🖼',          '',           4],
+  ['table',        '⊞',          '',           4],
+  ['hr',           '—',          'Ctrl+Shift+H', 4],
+  ['ul',           '•',          'Ctrl+Shift+U',     5],
+  ['ol',           '1.',         'Ctrl+Shift+O',   5],
+  ['task',         '☐',          '',       5],
+  ['blockquote',   '❝',          'Ctrl+Shift+Q',      6],
+  ['code-block',   '{}',         'Ctrl+Shift+K',      6],
+  ['details',      '▶',          '',         6],
+  ['superscript',  'X²',         '',     7],
+  ['subscript',    'X₂',         '',       7],
+  ['math',         '∑',          '',            7],
+  ['footnote',     '¹',          '',        7],
 ]
 
-const GROUP_LABELS: Record<number, string> = {
-  1: 'History', 2: 'Headings', 3: 'Inline formatting',
-  4: 'Insert', 5: 'Lists', 6: 'Blocks', 7: 'Advanced',
+const GROUPS: Record<number, keyof ToolbarLabels> = {
+  1: 'history', 2: 'headings', 3: 'inline', 4: 'insert', 5: 'lists', 6: 'blocks', 7: 'advanced',
 }
 
-const HEADINGS = ['Normal text', 'Heading 1', 'Heading 2', 'Heading 3', 'Heading 4', 'Heading 5', 'Heading 6']
+const HEADING_LEVELS = [0, 1, 2, 3, 4, 5, 6]
 
-const ACTIONS: Record<string, (e: any) => void> = {
+const ACTIONS: Record<string, (e: any, labels: ToolbarLabels) => void> = {
   undo:          e => e.undo(),
   redo:          e => e.redo(),
-  bold:          e => e.toggleInline('**', '**', 'bold'),
-  italic:        e => e.toggleInline('*', '*', 'italic'),
-  underline:     e => e.toggleInline('<u>', '</u>', 'underline'),
-  strikethrough: e => e.toggleInline('~~', '~~', 'strikethrough'),
-  highlight:     e => e.toggleInline('<mark>', '</mark>', 'highlight'),
-  'code-inline': e => e.toggleInline('`', '`', 'code'),
-  link:          e => e.wrapOrInsert('[${sel}](url)', 'link text'),
-  image:         e => e.wrapOrInsert('![${sel}](url)', 'alt text'),
-  table:         e => e.insertTemplate('| Header 1 | Header 2 |\n| --- | --- |\n| Cell 1 | Cell 2 |'),
-  hr:            e => e.insertTemplate('\n---\n'),
+  bold:          (e, labels) => e.toggleInline('**', '**', labels.text),
+  italic:        (e, labels) => e.toggleInline('*', '*', labels.text),
+  underline:     (e, labels) => e.toggleInline('<u>', '</u>', labels.text),
+  strikethrough: (e, labels) => e.toggleInline('~~', '~~', labels.text),
+  highlight:     (e, labels) => e.toggleInline('<mark>', '</mark>', labels.text),
+  'code-inline': (e, labels) => e.toggleInline('`', '`', labels.text),
+  link:          e => e.runCommand('editor:insert-link'),
+  image:         e => e.runCommand('editor:insert-image'),
+  table:         e => e.insertTable(TABLE_DEFAULT_TEMPLATE),
+  hr:            e => e.runCommand('editor:insert-horizontal-rule'),
   ul:            e => e.toggleBlock('- '),
   ol:            e => e.toggleBlock('1. '),
   task:          e => e.toggleBlock('- [ ] '),
   blockquote:    e => e.toggleBlock('> '),
-  'code-block':  e => e.wrapOrInsert('```\n${sel}\n```', 'code'),
-  details:       e => e.wrapOrInsert('<details>\n<summary>Summary</summary>\n${sel}\n</details>', 'Content'),
-  superscript:   e => e.toggleInline('^', '^', 'text'),
-  subscript:     e => e.toggleInline('~', '~', 'text'),
-  math:          e => e.toggleInline('$', '$', 'expression'),
-  footnote:      e => e.wrapOrInsert('[^1]\n\n[^1]: ${sel}', 'footnote text'),
+  'code-block':  e => e.runCommand('editor:insert-codeblock'),
+  details:       e => e.runCommand('editor:insert-details'),
+  superscript:   (e, labels) => e.toggleInline('^', '^', labels.text),
+  subscript:     (e, labels) => e.toggleInline('~', '~', labels.text),
+  math:          (e, labels) => e.toggleInline('$', '$', labels.expression),
+  footnote:      e => e.runCommand('editor:insert-footnote'),
   ...Object.fromEntries(
-    HEADINGS.map((_, i) => [`heading-${i}`, (e: any) => e.toggleBlock(i === 0 ? '' : '#'.repeat(i) + ' ')])
+    HEADING_LEVELS.map((level) => [`heading-${level}`, (e: any) => e.toggleBlock(level === 0 ? '' : '#'.repeat(level) + ' ')])
   ),
 }
 
@@ -71,22 +75,23 @@ export class Toolbar {
   private overflow: HTMLElement
   private overflowMenu: HTMLElement
   private ro: ResizeObserver
-  private offOutside: (e: MouseEvent) => void
+  private offOutside: () => void
 
-  constructor(private editor: any, wrapper: HTMLElement) {
+  constructor(private editor: any, wrapper: HTMLElement, private readonly labels: ToolbarLabels = DEFAULT_TOOLBAR_LABELS) {
     // Build toolbar HTML in one shot
     let groupHtml = ''
     let curGroup = 0
-    for (const [action, label, title, group] of BUTTONS) {
+    for (const [action, label, shortcut, group] of BUTTONS) {
+      const title = shortcut ? `${labels[action]} (${shortcut})` : labels[action]
       if (group !== curGroup) {
         if (curGroup) groupHtml += '</div><div class="veloxmd-toolbar-separator" role="separator"></div>'
-        groupHtml += `<div class="veloxmd-toolbar-group" role="group" aria-label="${GROUP_LABELS[group] || ''}">`
+        groupHtml += `<div class="veloxmd-toolbar-group" role="group" aria-label="${labels[GROUPS[group]]}">`
         curGroup = group
       }
       if (action === 'heading') {
-        const items = HEADINGS.map((h, i) => `<button role="menuitem" data-action="heading-${i}">${h}</button>`).join('')
+        const items = HEADING_LEVELS.map((level) => `<button role="menuitem" data-action="heading-${level}">${level === 0 ? labels.normalText : `${labels.heading} ${level}`}</button>`).join('')
         groupHtml += `<div class="veloxmd-toolbar-dropdown">
-          <button class="veloxmd-toolbar-btn" data-action="heading" title="${title}" aria-haspopup="true" aria-expanded="false" aria-label="Heading">${label}</button>
+          <button class="veloxmd-toolbar-btn" data-action="heading" title="${title}" aria-haspopup="true" aria-expanded="false" aria-label="${title}">${label}</button>
           <div class="veloxmd-toolbar-dropdown-menu" role="menu">${items}</div>
         </div>`
       } else {
@@ -98,7 +103,7 @@ export class Toolbar {
     // Overflow button + menu (hidden until needed)
     const overflowHtml = `<div class="veloxmd-toolbar-group veloxmd-toolbar-overflow" style="display:none">
       <div class="veloxmd-toolbar-dropdown">
-        <button class="veloxmd-toolbar-btn" data-action="overflow" title="More" aria-label="More formatting options" aria-haspopup="true" aria-expanded="false">⋯</button>
+        <button class="veloxmd-toolbar-btn" data-action="overflow" title="${labels.more}" aria-label="${labels.more}" aria-haspopup="true" aria-expanded="false">⋯</button>
         <div class="veloxmd-toolbar-dropdown-menu veloxmd-toolbar-overflow-menu" role="menu"></div>
       </div>
     </div>`
@@ -106,7 +111,7 @@ export class Toolbar {
     const bar = document.createElement('div')
     bar.className = 'veloxmd-toolbar'
     bar.setAttribute('role', 'toolbar')
-    bar.setAttribute('aria-label', 'Formatting toolbar')
+    bar.setAttribute('aria-label', labels.toolbar)
     bar.innerHTML = groupHtml + overflowHtml
     wrapper.insertBefore(bar, editor.root)
 
@@ -118,10 +123,9 @@ export class Toolbar {
     bar.addEventListener('mousedown', this.onMouseDown)
 
     // Close dropdowns on outside click
-    this.offOutside = (e: MouseEvent) => {
+    this.offOutside = listenOutside(editor.root, 'document', 'mousedown', (e) => {
       if (!bar.contains(e.target as Node)) this.closeAll()
-    }
-    document.addEventListener('mousedown', this.offOutside, true)
+    }, true)
 
     // Responsive overflow
     this.ro = new ResizeObserver(() => this.updateOverflow())
@@ -131,8 +135,12 @@ export class Toolbar {
 
   destroy(): void {
     this.ro.disconnect()
-    document.removeEventListener('mousedown', this.offOutside, true)
+    this.offOutside()
     this.bar.remove()
+  }
+
+  getElement(): HTMLElement {
+    return this.bar
   }
 
   // ---------------------------------------------------------------------------
@@ -171,7 +179,7 @@ export class Toolbar {
     this.closeAll()
 
     const fn = ACTIONS[action]
-    if (fn) fn(this.editor)
+    if (fn) fn(this.editor, this.labels)
     this.editor.root.focus()
   }
 

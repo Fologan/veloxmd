@@ -1,0 +1,50 @@
+/* Plegado: solo clases en las líneas; la flecha y el "…" son pseudo-elementos. */
+.live-line.veloxmd-folded-hidden,
+.veloxmd-table-overlay:has(+ .veloxmd-folded-hidden) {
+  display: none;
+}
+
+.live-line.veloxmd-fold-header::before {
+  content: '▾';
+  position: absolute;
+  top: 0;
+  inset-inline-start: -1.4em;
+  width: 1.2em;
+  text-align: center;
+  font-size: 0.85em;
+  line-height: inherit;
+  color: var(--veloxmd-text-muted, #8b8b9a);
+  opacity: 0;
+  cursor: pointer;
+  user-select: none;
+  transition: opacity 0.12s ease;
+}
+
+.live-line.veloxmd-fold-header:hover::before {
+  opacity: 0.8;
+}
+
+.live-line.veloxmd-folded::before {
+  content: '▸';
+  opacity: 0.8;
+}
+
+.live-line.veloxmd-folded:hover::before {
+  opacity: 1;
+  color: var(--veloxmd-accent, #58a6ff);
+}
+
+.live-line.veloxmd-folded::after {
+  content: '…';
+  display: inline;
+  position: static;
+  height: auto;
+  margin-inline-start: 0.4em;
+  padding: 0 0.35em;
+  border-radius: 4px;
+  background: var(--veloxmd-surface-2, rgba(255, 255, 255, 0.06));
+  color: var(--veloxmd-text-muted, #8b8b9a);
+  opacity: 1;
+  pointer-events: none;
+  user-select: none;
+}

@@ -5,27 +5,249 @@
 // Extended by: LiveEditorPlus (editorPlus.ts)
 // =============================================================================
 
+import { caretFromPoint, docOf, listenOutside, paintHighlight, rangeBetween, rebindEnvironment, selectionOf, winOf } from './dom-env.js'
+import { DocumentMemory } from './document-memory.js'
+import { detailsRange } from './features/details/index.js'
+import { chunking, chunksOutdated, groupInChunks, isChunk, isPainted, needsChunks, paintedNodes } from './chunks.js'
 import type { LiveLine, LiveSegment, ViewMode } from './types.js'
-import { HybridController } from './hybrid.js'
 import { parseLiveDocument } from './parse-block.js'
 import { createSegmentNode, renderLineElement } from './render.js'
+import { labelsFor, type EditorLabels, type Locale, type PartialLabels } from './labels.js'
+import type { RenderHooks } from './render-hooks.js'
 import { getFlatOffset, setFlatOffset } from './cursor.js'
+import { CaretScroller, scrollContainerFor, type CaretTarget, type ScrollMode } from './caret-scroll.js'
+import { History, lineDiff, type EditKind } from './history.js'
+import { lineElement, lineIndexOf, registerLineElements, lineFrom } from './line-index.js'
 import { Toolbar } from './toolbar.js'
+import { findTableBlockRange, isTableBlockType } from './features/tables/line.js'
+import type { TableActionId } from './features/tables/index.js'
+import {
+  autoPair,
+  autoPairMarkdown,
+  isBracket,
+  isMark,
+  collapseListMarker,
+  continueList,
+  deletePair,
+  deleteText,
+  enterAfterFold,
+  indentLines,
+  indentListItem,
+  moveByChar,
+  moveByGroup,
+  moveLines,
+  newlineAndIndent,
+  newlineIndentOnly,
+  normalizeTypedText,
+  pasteUrl,
+  skipClosing,
+  wrapSelection,
+  clearFormatting,
+  deleteLines,
+  duplicateLines,
+  insertBlankLine,
+  insertCallout,
+  insertDetails,
+  insertTable,
+  mapThrough,
+  enterOnParent,
+  moveListBlock,
+  pasteLinesAbove,
+  multiCursorEdit,
+  allOccurrences,
+  nextOccurrence,
+  wordRangeAt,
+  selectLine,
+  setHeading,
+  smartHome,
+  toggleBlockquote,
+  toggleBulletList,
+  toggleCheckList,
+  toggleFormat,
+  toggleNumberList,
+  transposeChars,
+  withRenumber,
+  type DeleteUnit,
+  type InlineKind,
+  type MultiOp,
+  type TextChange,
+  type TextEdit,
+  type TextState,
+} from './features/typing/index.js'
 
-interface Snapshot {
-  lines: string[]
-  text: string
-  cursor: { line: number; offset: number } | null
+import {
+  SpellingController,
+  type SpellChecker,
+} from './features/spelling/index.js'
+
+import { ALL_COMMANDS, type EditorCommand } from './features/commands/index.js'
+import { PointerController } from './features/pointer/index.js'
+import { textStats, type TextStats } from './features/stats/index.js'
+import { FoldingController, foldSnapshot, restoreFolds, type FoldSnapshot } from './features/folding/index.js'
+import { InlineTitle, type TitleOptions } from './features/title/index.js'
+import { transferText } from './features/clipboard/index.js'
+import { LinkController, type LinkHandlers, type LinkOpenOptions } from './features/links/index.js'
+import { ComfortController, markdownToClipboardHtml, type ComfortOptions } from './features/comfort/index.js'
+import { ImageController, handleFilePaste, imageElementPosition, pastedImageName, saveFiles, type SaveAttachment } from './features/images/index.js'
+import {
+  ContextMenuController,
+  headingOf,
+  type RenderMenu,
+  type MenuEnv as ContextMenuEnv,
+  type TableMenuEnv,
+} from './features/context-menu/index.js'
+import { SearchController } from './features/search/index.js'
+import {
+  CompletionController,
+  type CompletionSource,
+} from './features/completion/index.js'
+
+interface TextPosition {
+  line: number
+  offset: number
 }
 
-const MAX_HISTORY = 200
-const MERGE_WINDOW = 400 // ms — consecutive typing merges into one undo entry
+interface SelectionSnapshot {
+  anchor: TextPosition
+  focus: TextPosition
+}
 
-export interface EditorOptions {
+export type ManagedSelection = SelectionSnapshot
+
+interface TextSelection extends SelectionSnapshot {
+  start: TextPosition
+  end: TextPosition
+  startFlat: number
+  endFlat: number
+  isCollapsed: boolean
+}
+
+/** Historial de deshacer de un documento, para guardarlo por pestaña. */
+export interface EditorHistory {
+  readonly text: string
+  readonly undo: readonly unknown[]
+  readonly redo: readonly unknown[]
+}
+
+/** Comandos que, tras escribir, abren las sugerencias. */
+const SUGGESTING: ReadonlySet<string> = new Set(['editor:insert-wikilink', 'editor:insert-embed', 'editor:insert-tag'])
+const TABLE_COMMAND = 'editor:table-'
+
+/** Marcas de `toggleInline` que se resuelven con los comandos de formato. */
+const INLINE_KINDS: Record<string, InlineKind> = {
+  '****': 'bold',
+  '**': 'italic',
+  '~~~~': 'strikethrough',
+  '====': 'highlight',
+  '<mark></mark>': 'highlight',
+  '``': 'code',
+  '$$': 'math',
+  '%%%%': 'comment',
+  '<u></u>': 'underline',
+}
+
+const STATS_DELAY_MS = 200
+
+/** Lo que se puede cambiar con el editor ya en marcha (`setOptions`). */
+export interface EditorSettings {
+  /** `false`: se lee, se selecciona y se copia, pero no se cambia. Por defecto, `true`. */
+  editable: boolean
+  /** Cerrar solos `(`, `[`, `{` y `"`. Por defecto, `true`. */
+  autoPairBrackets: boolean
+  /** Cerrar solos `*`, `_` y `` ` ``. Por defecto, `true`. */
+  autoPairMarkdown: boolean
+  /** Enter sigue las listas, los elementos se mueven con sus hijos y se renumeran. Por defecto, `true`. */
+  smartLists: boolean
+  /** Convertir a Markdown el HTML que se pega o se suelta. Por defecto, `true`. */
+  convertHtml: boolean
+  /** Plegar las secciones por sus encabezados. Por defecto, `true`. */
+  foldHeadings: boolean
+  /** Plegar lo sangrado (listas con hijos). Por defecto, `true`. */
+  foldIndent: boolean
+  /** Subrayar las faltas (si hay `spellChecker`). Por defecto, `true`. */
+  spellcheck: boolean
+  /** Sentido del texto. Por defecto, `ltr`. */
+  direction: 'ltr' | 'rtl'
+}
+
+const DEFAULT_SETTINGS: EditorSettings = {
+  editable: true,
+  autoPairBrackets: true,
+  autoPairMarkdown: true,
+  smartLists: true,
+  convertHtml: true,
+  foldHeadings: true,
+  foldIndent: true,
+  spellcheck: true,
+  direction: 'ltr',
+}
+
+/** Guarda y devuelve los pliegues de cada documento (`open(text, key)`). */
+export interface FoldStore {
+  load(key: string): FoldSnapshot | null | undefined
+  save(key: string, folds: FoldSnapshot): void
+}
+
+/** Lo que admite `setOptions`: los ajustes y algunas opciones de creación. */
+export type LiveOptions = Partial<EditorSettings> & Pick<EditorOptions, 'comfort' | 'placeholder' | 'title' | 'properties'> & {
+  /** `null` apaga la ortografía. */
+  spellChecker?: SpellChecker | 'browser' | null
+}
+
+/** Menús del editor que se montan fuera de él: tener ahí el foco no es salir. */
+const OWN_FLOATING = '.veloxmd-context-menu'
+const FOLD_SAVE_DELAY_MS = 200
+
+export interface EditorOptions extends Partial<EditorSettings> {
+  /** Idioma de los textos del editor. Por defecto, `en`. */
+  locale?: Locale
+  /** Cambios sueltos sobre los textos del idioma. */
+  labels?: PartialLabels
+  /** Texto inicial. */
+  value?: string
+  /** Cómo se ve al empezar: `hybrid` (dibujado, con la línea del cursor en Markdown) o `source`. Por defecto, `source`. */
+  viewMode?: ViewMode
+  /** Coger el foco al crearse. Por defecto, sí. */
+  autoFocus?: boolean
+  /** El nombre de la nota encima del texto, editable. */
+  title?: TitleOptions | null
+  /** Pliegues guardados por documento. */
+  folds?: FoldStore
+  /** El foco salió del editor. */
+  onBlur?: () => void
+  /** HTML que acompaña al Markdown al copiar. Por defecto, el del propio motor. */
+  clipboardHtml?: (markdown: string) => string
+  /** Notas y etiquetas para autocompletar `[[…]]` y `#…` (las da la app). */
+  completionSource?: CompletionSource
+  /** Comodidades de escritura (línea activa, guías, números de línea…). */
+  comfort?: Partial<ComfortOptions>
+  /** Guarda un archivo pegado, soltado o elegido; devuelve su ruta relativa a la nota (o el Markdown ya hecho). */
+  saveAttachment?: SaveAttachment
+  /** Menú de clic derecho propio (por defecto, sí). */
+  contextMenu?: boolean
+  /** Dibuja los menús con el aspecto de la app (cada elemento trae un `id` para su icono). */
+  renderMenu?: RenderMenu
+  /** Clic derecho en la cabecera de las propiedades. */
+  onPropertiesMenu?: (event: MouseEvent) => void
+  /** Comandos de la app: se prueban antes que los del editor con el mismo id (`false` = no hizo nada). */
+  commands?: Readonly<Record<string, () => boolean | void>>
   onChange?: (text: string) => void
+  /** Palabras y caracteres de la nota (o de lo seleccionado), con el tecleo ya parado. */
+  onStats?: (stats: TextStats & { selection: boolean }) => void
   placeholder?: string
   toolbar?: boolean
+  /**
+   * Corrector ortográfico: uno de la app, o `browser` para el del navegador (sus
+   * sugerencias salen con Mayús+clic derecho). Sin él, no se subraya nada.
+   */
+  spellChecker?: SpellChecker | 'browser'
+  /** Lo que dibuja la app: imágenes de la bóveda, fórmulas, notas incrustadas, diagramas. */
+  hooks?: RenderHooks
+  /** Propiedades de la nota: como panel, ocultas o como texto. Por defecto, `visible`. */
+  properties?: PropertiesMode
 }
+
+export type PropertiesMode = 'visible' | 'hidden' | 'source'
 
 export class LiveEditor {
   protected root: HTMLDivElement
@@ -36,71 +258,656 @@ export class LiveEditor {
   protected viewMode: ViewMode = 'source'
   protected wrapper: HTMLDivElement
   private toolbar?: Toolbar
-  private hybrid = new HybridController()
-  private boundSelectionChange = () => this.onSelectionChange()
+  /** Lo que se escucha fuera del editor (ventana y documento). */
+  private readonly offOutside: Array<() => void> = []
   private changeCallback: ((text: string) => void) | null = null
+  private mutationObserver: MutationObserver | null = null
+  private ownDomWork = 0
+  /** Líneas cuyo DOM cambió el navegador y aún no se han releído. */
+  private foreignLines: Set<number> | 'all' = new Set()
+  private mutationSyncQueued = false
+  private readonly scroller = new CaretScroller(() => this.caretTarget(), () => winOf(this.root))
+  /** Cuánto acompaña la vista al cursor según lo último que se hizo (teclado, tecleo o ratón). */
+  private scrollMode: ScrollMode = 'safe'
+  private pointer: PointerController | null = null
 
+  /** Lo que hay pintado ahora mismo: textos, líneas analizadas y sus elementos (posición i = línea i). */
   private prevLines: string[] = ['']
-  private prevParsed: LiveLine[] = []
+  protected parsed: LiveLine[] = []
+  protected lineEls: HTMLElement[] = []
+  private focusedEls = new Set<HTMLElement>()
+  private joined: { lines: string[]; text: string } | null = null
 
-  // Undo / redo stacks
-  private undoStack: Snapshot[] = []
-  private redoStack: Snapshot[] = []
-  private lastSnapshotTime = 0
-  private pendingSnapshot: Snapshot | null = null
+  private readonly history = new History()
+  /** Selección justo antes de que el navegador escriba por su cuenta (tablas, composición). */
+  private selectionBeforeInput: SelectionSnapshot | null = null
+  private composing = false
+  private compositionStart: { lines: string[]; selection: SelectionSnapshot | null } | null = null
+  /** Texto copiado sin selección (líneas enteras): se pega por encima de la línea. */
+  private linewiseCopy: string | null = null
+  private statsCallback: EditorOptions['onStats'] | null = null
+  private statsTimer: ReturnType<typeof setTimeout> | null = null
+  private settings: EditorSettings = DEFAULT_SETTINGS
+  /** Última selección conocida: al volver al editor, el cursor sigue ahí. */
+  private remembered: SelectionSnapshot | null = null
+  /** El foco está fuera del editor. */
+  private away = true
+  private blurCallback: (() => void) | null = null
+  private title: InlineTitle | null = null
+  private readonly memory = new DocumentMemory<EditorHistory>()
+  private documentKey: string | null = null
+  private foldStore: FoldStore | null = null
+  private foldTimer: ReturnType<typeof setTimeout> | null = null
+  private clipboardHtml: (markdown: string) => string = markdownToClipboardHtml
+  private checker: SpellChecker | 'browser' | null = null
+  /** Sin menú contextual propio, la ortografía abre el suyo. */
+  private spellingMenu = false
+  protected hooks: RenderHooks = {}
+  protected readonly labels: EditorLabels
+  private readonly commands: NonNullable<EditorOptions['commands']>
+  private spelling: SpellingController | null = null
+  /** Cursores extra (offsets planos); el principal es la selección del navegador. */
+  private extraCursors: number[] = []
+  private links: LinkController | null = null
+  private images: ImageController | null = null
+  private comfort: ComfortController | null = null
+  private saveAttachment: SaveAttachment | null = null
+  private contextMenu: ContextMenuController | null = null
+  /** Lo que la app añade al menú contextual (abrir enlaces, renombrar…). */
+  protected contextMenuEnv: Partial<ContextMenuEnv> = {}
+  /** Ancla de los cursores extra que llevan selección (clave: su `head`). */
+  private extraAnchors = new Map<number, number>()
+  private cursorLayer: HTMLDivElement | null = null
+  private folding: FoldingController | null = null
+  private search: SearchController | null = null
+  private completion: CompletionController | null = null
 
   constructor(container: HTMLElement, options?: EditorOptions) {
+    this.hooks = options?.hooks ?? {}
+    this.labels = labelsFor(options?.locale, options?.labels)
+    this.commands = options?.commands ?? {}
     this.wrapper = document.createElement('div')
     this.wrapper.className = 'veloxmd-wrapper'
     container.appendChild(this.wrapper)
 
     this.root = document.createElement('div')
-    this.root.className = 'live-editor'
+    this.root.className = 'live-editor source-mode'
     this.root.contentEditable = 'true'
     this.root.spellcheck = false
-    this.root.setAttribute('data-placeholder', options?.placeholder ?? 'Start typing markdown\u2026')
+    this.root.setAttribute('role', 'textbox')
+    this.root.setAttribute('aria-multiline', 'true')
+    this.root.setAttribute('aria-label', this.labels.general.editor)
+    this.root.setAttribute('data-placeholder', options?.placeholder ?? this.labels.general.placeholder)
     this.wrapper.appendChild(this.root)
 
-    if (options?.toolbar) this.toolbar = new Toolbar(this, this.wrapper)
+    if (options?.toolbar) this.toolbar = new Toolbar(this, this.wrapper, this.labels.toolbar)
     if (options?.onChange) this.changeCallback = options.onChange
+    this.statsCallback = options?.onStats ?? null
+    this.blurCallback = options?.onBlur ?? null
+    this.foldStore = options?.folds ?? null
+    if (options?.clipboardHtml) this.clipboardHtml = options.clipboardHtml
+    this.root.addEventListener('focus', (e) => this.onFocusIn(e))
+    this.wrapper.addEventListener('focusout', (e) => this.onFocusOut(e))
 
+    this.root.addEventListener('beforeinput', (e) => this.onBeforeInput(e as InputEvent))
     this.root.addEventListener('input', () => this.onInput())
     this.root.addEventListener('paste', (e) => this.onPaste(e))
+    this.root.addEventListener('copy', (e) => this.onCopy(e))
+    this.root.addEventListener('cut', (e) => this.onCut(e))
     this.root.addEventListener('keydown', (e) => this.onKeyDown(e))
     this.root.addEventListener('mousedown', (e) => this.onMouseDown(e))
-    document.addEventListener('selectionchange', this.boundSelectionChange)
+    this.root.addEventListener('compositionstart', () => this.onCompositionStart())
+    this.root.addEventListener('compositionend', () => this.onCompositionEnd())
+    this.offOutside.push(listenOutside(this.root, 'document', 'selectionchange', () => this.onSelectionChange()))
+
+    this.pointer = new PointerController({
+      root: this.root,
+      getDoc: () => this.getValue(),
+      offsetFromPoint: (x, y) => {
+        const at = this.positionFromPoint(x, y)
+        return at ? this._lineOffsetToFlat(at.line, at.offset) : null
+      },
+      sideOf: (offset, x) => {
+        const rect = this.rectAt(offset)
+        return rect && x < rect.left ? -1 : 1
+      },
+      getSelection: () => {
+        const state = this.saveSelection() ? this.textState() : null
+        return state ? { anchor: state.anchor, head: state.head } : null
+      },
+      select: (anchor, head) => this.restoreSelectionByFlat(anchor, head, 'none'),
+      release: () => this.onSelectionChange(),
+      clipboard: (from, to) => {
+        const plain = this.transformCopiedText(this.getValue().slice(from, to))
+        return { plain, html: this.clipboardHtml(plain) }
+      },
+      moveText: (from, to, at, copy) => this.moveText(from, to, at, copy),
+      dropped: (e, at) => {
+        this.focusRoot()
+        this.restoreSelectionByFlat(at, at, 'none')
+        // Con Mayús se suelta el texto tal cual, sin convertir.
+        if (e.shiftKey) this.pasteContent(e.dataTransfer?.getData('text/plain') ?? '')
+        else this.pasteTransfer(e)
+      },
+    })
+
+    // Todo clic (también en una tabla dibujada, que se queda el evento) deja la vista quieta.
+    this.root.addEventListener('mousedown', () => { this.scrollMode = 'none' }, true)
+    const { onPropertiesMenu } = options ?? {}
+    if (onPropertiesMenu) {
+      this.root.addEventListener('contextmenu', (event) => {
+        if (!(event.target instanceof Element && event.target.closest('.live-properties-heading'))) return
+        event.preventDefault()
+        onPropertiesMenu(event)
+      }, true)
+    }
 
     this.renderAll()
-    this.root.focus()
-    this.pushSnapshot() // initial empty state
+    if (options?.autoFocus !== false) this.root.focus()
+    this.spellingMenu = options?.contextMenu === false
+    this.setSpellChecker(options?.spellChecker ?? null)
+    if (options?.contextMenu !== false) {
+      this.contextMenu = new ContextMenuController(
+        {
+          root: this.root,
+          getLines: () => this.lines,
+          positionFromPoint: (x, y) => this.positionFromPoint(x, y),
+          getSelection: () => {
+            const selection = this.saveSelection()
+            return selection ? { anchor: selection.anchor, head: selection.focus } : null
+          },
+          setCaret: (line, offset) => this.restoreCursor({ line, offset }),
+          spellingAt: (line, offset) => this.spelling?.spellingAt(line, offset) ?? Promise.resolve(null),
+          tableAt: (_event, position) => this.tableMenuAt(position),
+        },
+        {
+          exec: (id) => {
+            this.focusRoot()
+            this.runCommand(id)
+          },
+          replaceWord: (replacement, hit) => {
+            if (hit.line === undefined || hit.from === undefined || hit.to === undefined) return
+            const start = this._lineOffsetToFlat(hit.line, hit.from)
+            const end = this._lineOffsetToFlat(hit.line, hit.to)
+            if (start !== null && end !== null) this.replaceFlatRange(start, end, replacement)
+          },
+          addWord: (word) => this.spelling?.addWord(word),
+          copyText: (text) => void navigator.clipboard?.writeText(text),
+          select: (lineFrom, colFrom, lineTo, colTo) => {
+            const from = this._lineOffsetToFlat(lineFrom, colFrom)
+            const to = this._lineOffsetToFlat(lineTo, colTo)
+            this.focusRoot()
+            if (from !== null && to !== null) this.restoreSelectionByFlat(from, to)
+          },
+          search: (text) => {
+            this.search?.open({ replace: false, query: text })
+          },
+          deleteFootnote: (edit) => this.applyTextEdit(edit, 'other'),
+          cut: () => {
+            this.focusRoot()
+            docOf(this.root).execCommand('cut')
+          },
+          copy: () => {
+            this.focusRoot()
+            docOf(this.root).execCommand('copy')
+          },
+          paste: () => void this.pasteFromClipboard(false),
+          pastePlain: () => void this.pasteFromClipboard(true),
+          selectAll: () => {
+            this.focusRoot()
+            this.selectAll()
+          },
+          ...this.contextMenuEnv,
+        },
+        this.labels.contextMenu,
+        options?.renderMenu,
+      )
+    }
+    this.comfort = new ComfortController(
+      {
+        root: this.root,
+        wrapper: this.wrapper,
+        getLines: () => this.lines,
+        getSelection: () => {
+          const selection = this.saveSelection()
+          return selection ? { anchor: selection.anchor, head: selection.focus } : null
+        },
+      },
+      // Zafiro sangra con dos espacios y su contenedor ya limita el ancho.
+      { useTab: false, tabSize: 2, readableLineLength: false, ...options?.comfort },
+    )
+    this.saveAttachment = options?.saveAttachment ?? null
+    this.images = new ImageController({
+      root: this.root,
+      wrapper: this.wrapper,
+      getLines: () => this.lines,
+      getCaret: () => this.saveSelection()?.focus ?? null,
+      getSelection: () => {
+        const selection = this.saveSelection()
+        return selection ? { anchor: selection.anchor, head: selection.focus } : null
+      },
+      select: (from, to) => this._restoreCursorRange(from, to),
+      applyEdit: (edit) => this.applyTextEdit(edit, 'other'),
+      positionOfImageElement: (el) => imageElementPosition(el, this.lines),
+      isActive: () => this.viewMode !== 'source',
+    }, { labels: this.labels.images })
+    this.links = new LinkController({
+      root: this.root,
+      wrapper: this.wrapper,
+      getLines: () => this.lines,
+      getCaret: () => this.saveSelection()?.focus ?? null,
+      setCaret: (at) => this.restoreSelection({ anchor: at, focus: at }, 'none'),
+      positionFromPoint: (x, y) => this.positionFromPoint(x, y),
+      insertText: (at, text) => {
+        const flat = this._lineOffsetToFlat(at.line, at.offset)
+        if (flat === null) return
+        const end = flat + text.length
+        this.applyTextEdit({ changes: [{ from: flat, to: flat, insert: text }], anchor: end, head: end })
+        this.focusRoot()
+      },
+      saveFiles: this.saveAttachment ? (files) => saveFiles(files, this.saveAttachment!) : undefined,
+    })
+    this.folding = new FoldingController({
+      root: this.root,
+      getLines: () => this.lines,
+      getCaretLine: () => this.saveSelection()?.focus.line ?? null,
+      onFoldsChange: () => this.queueFoldSave(),
+    })
+    this.search = new SearchController(
+      {
+        root: this.root,
+        wrapper: this.wrapper,
+        getLines: () => this.lines,
+        getSelection: () => {
+          const selection = this.saveSelection()
+          return selection ? { anchor: selection.anchor, head: selection.focus } : null
+        },
+        select: (from, to) => {
+          this.restoreSelection({ anchor: from, focus: to }, 'safe')
+        },
+        replaceRanges: (ranges) => {
+          const changes = ranges.flatMap((range) => {
+            const from = this._lineOffsetToFlat(range.from.line, range.from.offset)
+            const to = this._lineOffsetToFlat(range.to.line, range.to.offset)
+            return from === null || to === null ? [] : [{ from, to, insert: range.text }]
+          })
+          if (!changes.length) return
+          const last = changes.reduce((a, b) => (a.from > b.from ? a : b))
+          const end = mapThrough(changes, last.to)
+          this.applyTextEdit({ changes, anchor: end, head: end })
+        },
+        focusEditor: () => this.focusRoot(),
+      },
+      this.labels.search,
+    )
+    this.completion = new CompletionController(
+      {
+        root: this.root,
+        wrapper: this.wrapper,
+        getLines: () => this.lines,
+        getCaret: () => {
+          const selection = this.saveSelection()
+          if (!selection) return null
+          const { anchor, focus } = selection
+          return anchor.line === focus.line && anchor.offset === focus.offset ? focus : null
+        },
+        caretRect: () => {
+          const target = this.caretTarget()
+          return target ? target.rect : null
+        },
+        replaceInLine: (line, from, to, text, cursor) => {
+          const start = this._lineOffsetToFlat(line, from)
+          const end = this._lineOffsetToFlat(line, to)
+          if (start === null || end === null) return
+          const at = start + cursor
+          this.applyTextEdit({ changes: [{ from: start, to: end, insert: text }], anchor: at, head: at })
+        },
+        // Añade ` ^id` a un bloque sin mover el cursor (mismo paso de deshacer que el enlace).
+        insertText: (line, offset, text) => {
+          const at = this._lineOffsetToFlat(line, offset)
+          const state = this.textState()
+          if (at === null || !state) return
+          const shift = (pos: number) => (pos >= at ? pos + text.length : pos)
+          this.applyTextEdit({ changes: [{ from: at, to: at, insert: text }], anchor: shift(state.anchor), head: shift(state.head) }, 'type')
+        },
+      },
+      options?.completionSource,
+      this.labels.completion,
+    )
+    this.mutationObserver = new MutationObserver(records => this.onDomMutations(records))
+    this.mutationObserver.observe(this.root, {
+      childList: true,
+      characterData: true,
+      subtree: true,
+    })
+    this.applySettings({ ...DEFAULT_SETTINGS, ...pickSettings(options) })
+    if (options?.title) this.setTitle(options.title)
+    if (new.target === LiveEditor) this.start(options)
+  }
+
+  /** Primer documento, con todo ya montado (también lo de las clases que heredan). */
+  protected start(options: EditorOptions | undefined): void {
+    if (options?.value) this.open(options.value)
+    if (options?.viewMode && options.viewMode !== this.viewMode) this.setViewMode(options.viewMode)
   }
 
   destroy(): void {
+    this.blurCallback = null
+    this.saveFoldsNow()
+    this.title?.destroy()
+    if (this.statsTimer) clearTimeout(this.statsTimer)
+    this.pointer?.destroy()
+    this.completion?.destroy()
+    this.search?.destroy()
+    this.links?.destroy()
+    this.images?.destroy()
+    this.comfort?.destroy()
+    this.contextMenu?.destroy()
+    this.folding?.destroy()
+    this.spelling?.destroy()
     this.toolbar?.destroy()
-    document.removeEventListener('selectionchange', this.boundSelectionChange)
+    this.mutationObserver?.disconnect()
+    this.scroller.stop()
+    for (const off of this.offOutside) off()
     this.wrapper.remove()
   }
 
-  setValue(text: string): void {
-    this.pushSnapshot()
-    this.lines = text.split('\n')
+  // ---------------------------------------------------------------------------
+  // Ajustes en marcha
+  // ---------------------------------------------------------------------------
+
+  /** Cambia opciones con el editor en marcha; lo que no se nombra se queda como está. */
+  setOptions(options: LiveOptions): void {
+    this.applySettings({ ...this.settings, ...pickSettings(options) })
+    if (options.comfort) this.setComfortOptions(options.comfort)
+    if (options.placeholder !== undefined) this.root.setAttribute('data-placeholder', options.placeholder)
+    if (options.title !== undefined) this.setTitle(options.title)
+    if (options.spellChecker !== undefined) this.setSpellChecker(options.spellChecker)
+  }
+
+  getSettings(): EditorSettings {
+    return { ...this.settings }
+  }
+
+  private applySettings(next: EditorSettings): void {
+    const { root, wrapper } = this
+    const spelling = next.spellcheck !== this.settings.spellcheck
+    this.settings = next
+    if (spelling) this.setSpellChecker(this.checker)
+    root.contentEditable = next.editable ? 'true' : 'false'
+    root.setAttribute('aria-readonly', String(!next.editable))
+    // Sin edición también se puede llegar con el teclado, para leer, copiar y buscar.
+    if (next.editable) root.removeAttribute('tabindex')
+    else root.tabIndex = 0
+    wrapper.classList.toggle('veloxmd-readonly', !next.editable)
+    if (next.direction === 'rtl') wrapper.dir = 'rtl'
+    else wrapper.removeAttribute('dir')
+    if (!next.editable) this.unfocusLines()
+    this.folding?.setOptions({ headings: next.foldHeadings, indent: next.foldIndent })
+  }
+
+  private setTitle(title: TitleOptions | null): void {
+    this.title?.destroy()
+    this.title = title && new InlineTitle({ label: this.labels.general.title, ...title }, this.root, () => this.focus())
+  }
+
+  /** El nombre de la nota cambió: se vuelve a pedir. */
+  refreshTitle(): void {
+    this.title?.refresh()
+  }
+
+  private setSpellChecker(checker: SpellChecker | 'browser' | null): void {
+    this.checker = checker
+    this.root.spellcheck = checker === 'browser' && this.settings.spellcheck
+    this.spelling?.destroy()
+    this.spelling = !checker || checker === 'browser' || !this.settings.spellcheck ? null : new SpellingController(
+      {
+        root: this.root,
+        wrapper: this.wrapper,
+        getLines: () => this.lines,
+        getCaret: () => {
+          const selection = this.saveSelection()
+          return selection && isCollapsed(selection) ? selection.focus : null
+        },
+        replaceInLine: (line, from, to, text) => {
+          const start = this._lineOffsetToFlat(line, from)
+          const end = this._lineOffsetToFlat(line, to)
+          if (start !== null && end !== null) this.replaceFlatRange(start, end, text)
+        },
+      },
+      checker,
+      this.labels.spelling,
+      { contextMenu: this.spellingMenu },
+    )
+  }
+
+  /**
+   * Pasa el editor a `container`, que puede estar en otra ventana. Si la app ya
+   * movió el nodo por su cuenta, basta con llamarlo sin nada.
+   */
+  moveTo(container?: HTMLElement): void {
+    container?.appendChild(this.wrapper)
+    rebindEnvironment(this.root)
+    rebindEnvironment(this.wrapper)
+    this.scroller.stop()
     this.renderAll()
-    this.pushSnapshot()
-    this.redoStack.length = 0
+  }
+
+  // ---------------------------------------------------------------------------
+  // Documentos
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Abre un documento sin avisar a `onChange`. Con `key` (la ruta de la nota)
+   * se recuerdan su historial de deshacer y sus pliegues para cuando se vuelva.
+   */
+  open(text: string, key: string | null = null): void {
+    this.keepDocument()
+    this.documentKey = null
+    this.setValue(text)
+    const known = key === null ? null : this.memory.recall(key, this.getValue())
+    if (known) this.history.restore(known.history)
+    if (key !== null) this.folding?.setFolds(restoreFolds(this.lines, this.foldStore?.load(key)))
+    this.documentKey = key
+    // Dentro de las propiedades no: el primer clic las abriría bajo el ratón.
+    this.placeCaret(known?.selection ?? caretAt({ line: bodyLine(this.lines), offset: 0 }))
+    this.scrollToTop()
+    this.title?.refresh()
+  }
+
+  /**
+   * Cambia el texto entero sin avisar a `onChange` (la nota se tocó desde fuera).
+   * Se puede deshacer. Con `keepSelection` el cursor y la vista no se mueven.
+   */
+  setText(text: string, options: { keepSelection?: boolean } = {}): void {
+    this.clearCursors()
+    const selection = this.saveSelection() ?? this.remembered
+    const previous = this.lines
+    this.commitLines(this.toLines(text), { before: selection, force: true })
+    const kept = options.keepSelection && selection ? mapSelection(previous, this.lines, selection) : caretAt({ line: 0, offset: 0 })
+    this.placeCaret(kept)
+    if (!options.keepSelection) this.scrollToTop()
+    this.queueStats()
+  }
+
+  /** Deja el cursor en `selection`; si el foco está en otro sitio, no se lo quita. */
+  private placeCaret(selection: SelectionSnapshot): void {
+    this.remembered = selection
+    if (this.hasFocus()) {
+      this.restoreSelection(selection, 'none')
+      this.syncFocus()
+    }
+  }
+
+  private keepDocument(): void {
+    this.saveFoldsNow()
+    if (this.documentKey === null) return
+    this.memory.keep(this.documentKey, {
+      text: this.getValue(),
+      history: this.getHistory(),
+      selection: this.saveSelection() ?? this.remembered,
+    })
+  }
+
+  private queueFoldSave(): void {
+    if (!this.foldStore || this.documentKey === null) return
+    if (this.foldTimer) clearTimeout(this.foldTimer)
+    this.foldTimer = setTimeout(() => this.saveFoldsNow(), FOLD_SAVE_DELAY_MS)
+  }
+
+  private saveFoldsNow(): void {
+    if (!this.foldTimer) return
+    clearTimeout(this.foldTimer)
+    this.foldTimer = null
+    if (this.documentKey !== null) this.foldStore?.save(this.documentKey, foldSnapshot(this.lines, this.getFolds()))
+  }
+
+  /** Enseña el principio del documento. */
+  private scrollToTop(): void {
+    const scroller = scrollContainerFor(this.wrapper)
+    if (!scroller) return
+    const top = scroller === docOf(scroller).scrollingElement ? 0 : scroller.getBoundingClientRect().top
+    const hidden = top - this.wrapper.getBoundingClientRect().top
+    if (hidden > 0) scroller.scrollTop -= hidden
+  }
+
+  setValue(text: string): void {
+    this.clearCursors()
+    this.remembered = null
+    this.lines = this.toLines(text)
+    this.history.clear()
+    this.composing = false
+    this.compositionStart = null
+    this.linewiseCopy = null
+    this.focusedLine = -1
+    this.focusedBlockRange = null
+    this.renderAll()
+    this.queueStats()
+  }
+
+  /** Acciones de la app para el menú contextual (abrir enlaces, renombrar encabezado…). */
+  setContextMenuActions(actions: Partial<ContextMenuEnv>): void {
+    Object.assign(this.contextMenuEnv, actions)
+    this.contextMenu?.setEnv(actions)
+  }
+
+  /** Acciones de tabla del menú contextual en `position` (las da `LiveEditorPlus`). */
+  protected tableMenuAt(_position: TextPosition | null): TableMenuEnv | null {
+    return null
+  }
+
+  /** Pega desde el portapapeles del sistema (menú contextual). */
+  private async pasteFromClipboard(plainOnly: boolean): Promise<void> {
+    this.focusRoot()
+    try {
+      if (plainOnly || !navigator.clipboard?.read) {
+        this.pasteContent(await navigator.clipboard.readText())
+        return
+      }
+      const found = new Map<string, string>()
+      const files: File[] = []
+      for (const item of await navigator.clipboard.read()) {
+        for (const type of item.types) {
+          if (type.startsWith('text/')) found.set(type, found.get(type) ?? await (await item.getType(type)).text())
+          else if (type.startsWith('image/')) files.push(new File([await item.getType(type)], pastedImageName(type, undefined, undefined, this.labels.images.pastedImage), { type }))
+        }
+      }
+      if (files.length && this.saveAttachment && !found.has('text/plain')) {
+        await this.insertWhenReady(saveFiles(files, this.saveAttachment))
+        return
+      }
+      this.pasteContent(transferText({ getData: (type) => found.get(type) ?? '' }, this.settings))
+    } catch {
+      docOf(this.root).execCommand('paste')
+    }
+  }
+
+  /** Qué hace la app con los enlaces (abrir, vista previa, soltar archivos). */
+  setLinkHandlers(handlers: LinkHandlers): void {
+    this.links?.setHandlers(handlers)
+  }
+
+  /** El controlador de enlaces (para cablear el soltado nativo de Tauri). */
+  getLinkController(): LinkController | null {
+    return this.links
+  }
+
+  /** Pone el foco en el editor con el cursor al principio del texto. */
+  focusStart(): void {
+    this.focusRoot()
+    this.restoreSelectionByFlat(0, 0)
+  }
+
+  /** El historial de deshacer de este documento (para guardarlo al cambiar de pestaña). */
+  getHistory(): EditorHistory {
+    return { text: this.getValue(), ...this.history.save() }
+  }
+
+  /** Recupera un historial guardado si corresponde al texto actual. */
+  setHistory(history: EditorHistory | null | undefined): void {
+    if (!history || history.text !== this.getValue()) return
+    this.history.restore(history)
   }
 
   getValue(): string {
-    return this.lines.join('\n')
+    if (this.joined?.lines !== this.lines) this.joined = { lines: this.lines, text: this.lines.join('\n') }
+    return this.joined.text
+  }
+
+  /** Palabras y caracteres de la nota o, si hay texto seleccionado, de la selección. */
+  getStats(): TextStats & { selection: boolean } {
+    const selected = this.selectedText()
+    return selected === null
+      ? { ...textStats(this.getValue()), selection: false }
+      : { ...textStats(selected, { selection: true }), selection: true }
+  }
+
+  private queueStats(): void {
+    if (!this.statsCallback) return
+    if (this.statsTimer) clearTimeout(this.statsTimer)
+    this.statsTimer = setTimeout(() => {
+      this.statsTimer = null
+      this.statsCallback?.(this.getStats())
+    }, STATS_DELAY_MS)
   }
 
   setViewMode(mode: ViewMode): void {
-    this.viewMode = mode
-    if (mode === 'hybrid') {
-      this.root.classList.add('hybrid-mode')
-    } else {
-      this.root.classList.remove('hybrid-mode')
-    }
+    this.repaint(() => {
+      this.viewMode = mode
+      this.root.classList.toggle('hybrid-mode', mode === 'hybrid')
+      this.root.classList.toggle('source-mode', mode === 'source')
+    })
+  }
+
+  /** Repinta el documento entero sin mover el cursor ni lo que se está viendo. */
+  protected repaint(change: () => void = () => {}): void {
+    const selection = this.saveSelection() ?? this.remembered
+    const seen = this.visibleLine(selection?.focus.line)
+    change()
     this.renderAll()
+    if (selection) this.placeCaret(selection)
+    if (!seen) return
+    // Lo que tapa un dibujo no tiene sitio propio: vale lo que hay justo encima.
+    for (let line = Math.min(seen.line, this.lineEls.length - 1); line >= 0; line--) {
+      const box = this.lineEls[line].getBoundingClientRect()
+      if (!box.height) continue
+      seen.scroller.scrollTop += (line === seen.line ? box.top : box.bottom) - seen.top
+      return
+    }
+  }
+
+  /** La línea `preferred` si está a la vista; si no, la primera que lo esté. */
+  private visibleLine(preferred: number | undefined): { line: number; top: number; scroller: HTMLElement } | null {
+    const scroller = scrollContainerFor(this.wrapper)
+    if (!scroller) return null
+    const page = scroller === docOf(scroller).scrollingElement
+    const view = page ? { top: 0, bottom: winOf(scroller).innerHeight } : scroller.getBoundingClientRect()
+    const box = preferred === undefined ? null : this.lineEls[preferred]?.getBoundingClientRect()
+    if (preferred !== undefined && box && box.height && box.bottom > view.top && box.top < view.bottom) return { line: preferred, top: box.top, scroller }
+    const root = this.root.getBoundingClientRect()
+    const line = this.positionFromPoint(root.left + 4, Math.max(root.top, view.top) + 4)?.line
+    const first = line === undefined ? null : this.lineEls[line]?.getBoundingClientRect()
+    return line !== undefined && first ? { line, top: first.top, scroller } : null
   }
 
   getViewMode(): ViewMode {
@@ -111,212 +918,293 @@ export class LiveEditor {
     this.changeCallback = callback
   }
 
+  /** Apply one source-level transaction from an interactive feature. */
+  protected replaceLineRange(start: number, end: number, replacement: string[], options: { cosmetic?: boolean; after?: ManagedSelection | null } = {}): void {
+    const safeStart = Math.max(0, Math.min(start, this.lines.length))
+    const safeEnd = Math.max(safeStart, Math.min(end, this.lines.length))
+    const next = [...this.lines.slice(0, safeStart), ...replacement, ...this.lines.slice(safeEnd)]
+    if (this.commitLines(next.length > 0 ? next : [''], options)) this.emitChange()
+  }
+
+  /** Sustituye la selección por `text` y deja el cursor detrás. */
   insert(text: string): void {
-    const cursor = this.saveCursor()
-    if (!cursor) return
+    this.focusRoot()
+    this.replaceCurrentSelection(text)
+  }
 
-    this.pushSnapshot()
-
-    let charsBefore = 0
-    for (let i = 0; i < cursor.line && i < this.lines.length; i++) {
-      charsBefore += this.lines[i].length + 1
+  /** La selección en posiciones del texto; sin foco, la última que hubo. */
+  getSelection(): { anchor: number; head: number } {
+    const selection = this.saveSelection() ?? this.remembered
+    if (!selection) return { anchor: 0, head: 0 }
+    return {
+      anchor: this._lineOffsetToFlat(selection.anchor.line, selection.anchor.offset) ?? 0,
+      head: this._lineOffsetToFlat(selection.focus.line, selection.focus.offset) ?? 0,
     }
-    charsBefore += cursor.offset
+  }
 
-    const fullText = this.getValue()
-    this.lines = (fullText.slice(0, charsBefore) + text + fullText.slice(charsBefore)).split('\n')
+  /** Selecciona de `anchor` a `head`, con el foco y a la vista. */
+  select(anchor: number, head = anchor): void {
+    this.focusRoot()
+    this.restoreSelectionByFlat(anchor, head)
+    this.syncFocus()
+  }
 
-    // Cursor after inserted text
-    let remaining = charsBefore + text.length
-    let newLine = 0
-    for (let i = 0; i < this.lines.length; i++) {
-      if (remaining <= this.lines[i].length) { newLine = i; break }
-      remaining -= this.lines[i].length + 1
-      newLine = i + 1
+  /** Aplica varios cambios como un solo paso de deshacer. Las posiciones son las del texto de antes. */
+  edit(changes: TextChange[], selection?: { anchor: number; head?: number }): boolean {
+    if (!this.settings.editable) return false
+    const current = this.getSelection()
+    const anchor = selection ? selection.anchor : mapThrough(changes, current.anchor)
+    const head = selection ? selection.head ?? selection.anchor : mapThrough(changes, current.head)
+    return this.applyTextEdit({ changes, anchor, head })
+  }
+
+  /** Dónde está en pantalla una posición del texto (para abrir un menú junto a ella). */
+  coordsAt(offset: number): DOMRect | null {
+    const rect = this.rectAt(offset)
+    if (rect) return rect
+    const at = this._flatToLineOffset(offset)
+    return (at && lineElement(this.root, at.line)?.getBoundingClientRect()) ?? null
+  }
+
+  /** Devuelve el foco al texto, con el cursor donde estaba. */
+  protected focusRoot(): void {
+    if (this.root.contains(docOf(this.root).activeElement) && this.saveSelection()) return
+    const selection = this.saveSelection() ?? this.remembered
+    this.root.focus({ preventScroll: true })
+    if (selection) this.restoreSelection(selection, 'none')
+  }
+
+  /** ¿Se está escribiendo aquí? */
+  hasFocus(): boolean {
+    return this.root.contains(docOf(this.root).activeElement)
+  }
+
+  /** Da el foco al texto; el cursor sigue donde estaba. */
+  focus(): void {
+    this.focusRoot()
+    if (!this.saveSelection()) this.restoreCursor({ line: bodyLine(this.lines), offset: 0 })
+  }
+
+  /** Al volver al texto (Tab, `focus()` de la app) el navegador llevaría el cursor al principio. */
+  private onFocusIn(event: FocusEvent): void {
+    if (event.target !== this.root) return
+    // Con el ratón, el cursor va a donde se pulsa.
+    if (this.away && this.remembered && !this.pointer?.isDown()) this.restoreSelection(this.remembered, 'none')
+    this.away = false
+  }
+
+  /** El foco sale del editor: nada queda abierto como Markdown. */
+  private onFocusOut(event: FocusEvent): void {
+    const next = event.relatedTarget as Element | null
+    if (next && (this.wrapper.contains(next) || next.closest?.(OWN_FLOATING))) return
+    // Cambiar de ventana no es salir: al volver, todo sigue igual.
+    if (next || docOf(this.root).hasFocus()) {
+      this.away = true
+      this.unfocusLines()
     }
+    this.blurCallback?.()
+  }
 
-    this.renderAll()
-    this.restoreCursor({ line: newLine, offset: Math.max(0, remaining) })
-    this.redoStack.length = 0
-    this.emitChange()
+  private unfocusLines(): void {
+    if (this.focusedLine >= 0) this.focusLine(-1)
+  }
+
+  /**
+   * Ejecuta un comando de edición por su id (`editorCommands()` los
+   * enumera). Devuelve `false` si no existe o no aplica donde está el cursor.
+   */
+  runCommand(id: EditorCommand | (string & {})): boolean {
+    if (Object.hasOwn(this.commands, id) && this.commands[id]() !== false) return true
+    this.focusRoot()
+    const { blockTitle, blockContent } = this.labels.general
+    if (id === 'editor:insert-details') return this.runRule((state) => insertDetails(state, blockTitle))
+    if (id === 'editor:insert-callout') return this.runRule((state) => insertCallout(state, blockTitle, blockContent))
+    const pure = Object.hasOwn(ALL_COMMANDS, id) ? (ALL_COMMANDS as Record<string, (state: TextState) => TextEdit | null>)[id] : undefined
+    if (pure) {
+      const done = this.runRule(pure)
+      if (SUGGESTING.has(id)) this.completion?.open()
+      return done
+    }
+    switch (id) {
+      case 'editor:undo': this.undo(); return true
+      case 'editor:redo': this.redo(); return true
+      case 'editor:select-all': this.selectAll(); return true
+      case 'editor:indent-list': return this.handleTab(false)
+      case 'editor:unindent-list': return this.handleTab(true)
+      case 'editor:swap-line-up': return this.moveSelectedLines(-1)
+      case 'editor:swap-line-down': return this.moveSelectedLines(1)
+      case 'editor:add-cursor-above': return this.addCursor(-1)
+      case 'editor:add-cursor-below': return this.addCursor(1)
+      case 'editor:select-next-occurrence': return this.selectOccurrence(false)
+      case 'editor:select-all-occurrences': return this.selectOccurrence(true)
+      case 'editor:toggle-fold': return this.toggleFold()
+      case 'editor:fold-all': this.foldAll(); return true
+      case 'editor:unfold-all': this.unfoldAll(); return true
+      case 'editor:fold-more': this.folding?.foldMore(); return true
+      case 'editor:fold-less': this.folding?.foldLess(); return true
+      case 'editor:open-search': this.openSearch(false); return true
+      case 'editor:open-search-replace': this.openSearch(true); return true
+      case 'editor:focus': this.focus(); return true
+      case 'editor:toggle-source': this.setViewMode(this.viewMode === 'source' ? 'hybrid' : 'source'); return true
+      case 'editor:set-heading': return this.chooseHeading()
+      case 'editor:attach-file': return this.attachFiles()
+      case 'editor:toggle-fold-properties': return this.foldProperties()
+      case 'editor:toggle-spellcheck': this.setOptions({ spellcheck: !this.settings.spellcheck }); return true
+      case 'editor:toggle-line-numbers': this.toggleComfort('lineNumbers'); return true
+      case 'editor:toggle-readable-line-length': this.toggleComfort('readableLineLength'); return true
+      case 'editor:follow-link': return this.followLink({ newTab: false, split: false })
+      case 'editor:open-link-in-new-leaf': return this.followLink({ newTab: true, split: false })
+      case 'editor:open-link-in-new-split': return this.followLink({ newTab: false, split: true })
+      case 'editor:rename-heading': return this.renameHeading()
+      case 'editor:context-menu': return this.openContextMenu()
+      default: return id.startsWith(TABLE_COMMAND) && this.runTableAction(id.slice(TABLE_COMMAND.length) as TableActionId)
+    }
+  }
+
+  /** Acción sobre la tabla del cursor (la hace `LiveEditorPlus`). */
+  runTableAction(_action: TableActionId): boolean {
+    return false
+  }
+
+  /** Pliega o despliega las propiedades de la nota (lo hace `LiveEditorPlus`). */
+  foldProperties(_folded?: boolean): boolean {
+    return false
+  }
+
+  private toggleComfort(option: 'lineNumbers' | 'readableLineLength'): void {
+    this.setComfortOptions({ [option]: !this.getComfortOptions()?.[option] })
+  }
+
+  /** Abre el enlace del cursor. */
+  private followLink(options: LinkOpenOptions): boolean {
+    const hit = this.links?.linkAtPosition(this.saveSelection()?.focus ?? null)
+    if (hit) this.links!.follow(hit.link, options)
+    return !!hit
+  }
+
+  private renameHeading(): boolean {
+    const line = this.saveSelection()?.focus.line
+    const rename = this.contextMenuEnv.renameHeading
+    if (line === undefined || !rename || !headingOf(this.lines[line])) return false
+    rename(line)
+    return true
+  }
+
+  /** Abre el menú de clic derecho junto al cursor. */
+  openContextMenu(): boolean {
+    const rect = this.caretTarget()?.rect
+    if (!rect || !this.contextMenu) return false
+    void this.contextMenu.open(rect.left, rect.bottom)
+    return true
+  }
+
+  /** Menú con los niveles de encabezado, junto al cursor. */
+  private chooseHeading(): boolean {
+    const rect = this.caretTarget()?.rect
+    if (!rect || !this.contextMenu) return false
+    const { heading, noHeading } = this.labels.contextMenu
+    this.contextMenu.show([1, 2, 3, 4, 5, 6, 0].map((level) => ({
+      id: level ? `heading${level}` : 'noHeading',
+      title: level ? heading.replace('{level}', String(level)) : noHeading,
+      run: () => this.runCommand(`editor:set-heading-${level}`),
+    })), rect.left, rect.bottom)
+    return true
   }
 
   toggleInline(before: string, after: string, placeholder: string): void {
-    if (!this.root.contains(document.activeElement) && document.activeElement !== this.root) {
-      this.root.focus()
-    }
-
-    const sel = window.getSelection()
-    if (!sel) return
-
-    const hasSelection = sel.rangeCount > 0 && !sel.isCollapsed
-
-    if (hasSelection) {
-      const range = sel.getRangeAt(0)
-      if (!this.root.contains(range.startContainer) || !this.root.contains(range.endContainer)) return
-
-      const startPos = this._rangeEndpointToLineOffset(range.startContainer, range.startOffset)
-      if (!startPos) return
-      const endPos = this._rangeEndpointToLineOffset(range.endContainer, range.endOffset)
-      if (!endPos) return
-
-      this.pushSnapshot()
-
-      const startFlat = this._lineOffsetToFlat(startPos.line, startPos.offset)
-      const endFlat = this._lineOffsetToFlat(endPos.line, endPos.offset)
-      if (startFlat === null || endFlat === null) return
-
-      const flatStart = Math.min(startFlat, endFlat)
-      const flatEnd = Math.max(startFlat, endFlat)
-
-      const fullText = this.getValue()
-      const selectedText = fullText.slice(flatStart, flatEnd)
-      const newText = fullText.slice(0, flatStart) + before + selectedText + after + fullText.slice(flatEnd)
-      this.lines = newText.split('\n')
-
-      const cursorFlat = flatStart + before.length + selectedText.length + after.length
-      const cursorPos = this._flatToLineOffset(cursorFlat)
-
-      this.renderAll()
-      this.redoStack.length = 0
-      if (cursorPos) this.restoreCursor(cursorPos)
-      this.emitChange()
-    } else {
-      let cursor = this.saveCursor()
-      if (!cursor) {
-        this.root.focus()
-        cursor = { line: 0, offset: 0 }
+    this.focusRoot()
+    // Formatos conocidos: se quitan si ya están y actúan sobre la palabra del cursor.
+    const kind = INLINE_KINDS[`${before}${after}`]
+    if (kind && this.runFormat(kind)) return
+    this.runRule(({ doc, anchor, head }) => {
+      const from = Math.min(anchor, head)
+      const to = Math.max(anchor, head)
+      if (from !== to && doc.slice(from - before.length, from) === before && doc.slice(to, to + after.length) === after) {
+        return {
+          changes: [{ from: from - before.length, to: from, insert: '' }, { from: to, to: to + after.length, insert: '' }],
+          anchor: anchor - before.length,
+          head: head - before.length,
+        }
       }
-
-      this.pushSnapshot()
-
-      const insertText = before + placeholder + after
-      const cursorFlat = this._lineOffsetToFlat(cursor.line, cursor.offset)
-      if (cursorFlat === null) return
-
-      const fullText = this.getValue()
-      this.lines = (fullText.slice(0, cursorFlat) + insertText + fullText.slice(cursorFlat)).split('\n')
-
-      const placeholderStart = this._flatToLineOffset(cursorFlat + before.length)
-      const placeholderEnd = this._flatToLineOffset(cursorFlat + before.length + placeholder.length)
-
-      this.renderAll()
-      this.redoStack.length = 0
-
-      if (placeholderStart && placeholderEnd) {
-        this._restoreCursorRange(placeholderStart, placeholderEnd)
-      } else if (placeholderStart) {
-        this.restoreCursor(placeholderStart)
-      }
-
-      this.emitChange()
-    }
+      const text = from === to ? placeholder : doc.slice(from, to)
+      const start = from + before.length
+      return { changes: [{ from, to, insert: before + text + after }], anchor: start, head: start + text.length }
+    })
   }
 
   toggleBlock(prefix: string): void {
-    let cursor = this.saveCursor()
-    if (!cursor) {
-      this.root.focus()
-      cursor = this.saveCursor()
-      if (!cursor) cursor = { line: 0, offset: 0 }
-    }
+    this.focusRoot()
+    const heading = /^(#{1,6}) $/.exec(prefix)
+    const command = prefix === ''
+      ? (state: TextState) => setHeading(state, 0)
+      : heading
+        ? (state: TextState) => setHeading(state, heading[1].length)
+        : prefix === '> '
+          ? toggleBlockquote
+          : prefix === '- '
+            ? toggleBulletList
+            : prefix === '1. '
+              ? withRenumber(toggleNumberList)
+              : prefix === '- [ ] '
+                ? (state: TextState) => toggleCheckList(state)
+                : null
+    if (command && this.runRule(command)) return
+    // Prefijo propio de la app: se pone o se quita al principio de la línea.
+    this.runRule(({ doc, head }) => {
+      const at = head === 0 ? 0 : doc.lastIndexOf('\n', head - 1) + 1
+      const has = prefix !== '' && doc.startsWith(prefix, at)
+      const caret = Math.max(at, head + (has ? -prefix.length : prefix.length))
+      return { changes: [{ from: at, to: at + (has ? prefix.length : 0), insert: has ? '' : prefix }], anchor: caret, head: caret }
+    })
+  }
 
-    const lineIdx = Math.max(0, Math.min(cursor.line, this.lines.length - 1))
-    const originalLine = this.lines[lineIdx] ?? ''
+  /** Abre el panel de buscar (y reemplazar) del editor. */
+  openSearch(replace = false): void {
+    this.search?.open({ replace })
+  }
 
-    this.pushSnapshot()
+  closeSearch(): void {
+    this.search?.close()
+  }
 
-    let newLine: string
-    let offsetDelta = 0
+  isSearchOpen(): boolean {
+    return this.search?.isOpen() ?? false
+  }
 
-    if (prefix === '') {
-      const headingMatch = originalLine.match(/^(#{1,6}\s)/)
-      if (headingMatch) {
-        newLine = originalLine.slice(headingMatch[1].length)
-        offsetDelta = -headingMatch[1].length
-      } else {
-        newLine = originalLine
-      }
-    } else if (prefix.startsWith('#')) {
-      const headingMatch = originalLine.match(/^(#{1,6}\s)/)
-      if (headingMatch) {
-        const existingPrefix = headingMatch[1]
-        if (existingPrefix === prefix) {
-          newLine = originalLine.slice(existingPrefix.length)
-          offsetDelta = -existingPrefix.length
-        } else {
-          newLine = prefix + originalLine.slice(existingPrefix.length)
-          offsetDelta = prefix.length - existingPrefix.length
-        }
-      } else {
-        newLine = prefix + originalLine
-        offsetDelta = prefix.length
-      }
-    } else {
-      if (originalLine.startsWith(prefix)) {
-        newLine = originalLine.slice(prefix.length)
-        offsetDelta = -prefix.length
-      } else {
-        newLine = prefix + originalLine
-        offsetDelta = prefix.length
-      }
-    }
+  /** Pliega o despliega la sección del cursor (o de `line`). */
+  toggleFold(line?: number): boolean {
+    return this.folding?.toggle(line) ?? false
+  }
 
-    this.lines[lineIdx] = newLine
-    const newOffset = Math.max(0, Math.min(cursor.offset + offsetDelta, newLine.length))
+  foldAll(): void {
+    this.folding?.foldAll()
+  }
 
-    this.renderAll()
-    this.redoStack.length = 0
-    this.restoreCursor({ line: lineIdx, offset: newOffset })
-    this.emitChange()
+  unfoldAll(): void {
+    this.folding?.unfoldAll()
+  }
+
+  getFolds(): number[] {
+    return this.folding?.getFolds() ?? []
+  }
+
+  setFolds(lines: number[]): void {
+    this.folding?.setFolds(lines)
   }
 
   insertTemplate(template: string): void {
     this.insert(template)
   }
 
+  /** Inserta una tabla en su propio hueco, con el cursor en la primera celda. */
+  insertTable(table?: string): void {
+    this.focusRoot()
+    this.runRule((state) => insertTable(state, table))
+  }
+
   wrapOrInsert(template: string, placeholder: string): void {
-    if (!this.root.contains(document.activeElement) && document.activeElement !== this.root) {
-      this.root.focus()
-    }
-
-    const sel = window.getSelection()
-    const hasSelection = sel && sel.rangeCount > 0 && !sel.isCollapsed
-
-    if (hasSelection) {
-      const range = sel.getRangeAt(0)
-      if (!this.root.contains(range.startContainer) || !this.root.contains(range.endContainer)) return
-
-      const startPos = this._rangeEndpointToLineOffset(range.startContainer, range.startOffset)
-      if (!startPos) return
-      const endPos = this._rangeEndpointToLineOffset(range.endContainer, range.endOffset)
-      if (!endPos) return
-
-      this.pushSnapshot()
-
-      const startFlat = this._lineOffsetToFlat(startPos.line, startPos.offset)
-      const endFlat = this._lineOffsetToFlat(endPos.line, endPos.offset)
-      if (startFlat === null || endFlat === null) return
-
-      const flatStart = Math.min(startFlat, endFlat)
-      const flatEnd = Math.max(startFlat, endFlat)
-
-      const fullText = this.getValue()
-      const selectedText = fullText.slice(flatStart, flatEnd)
-      const filled = template.replace('${sel}', selectedText)
-      const newText = fullText.slice(0, flatStart) + filled + fullText.slice(flatEnd)
-      this.lines = newText.split('\n')
-
-      const cursorFlat = flatStart + filled.length
-      const cursorPos = this._flatToLineOffset(cursorFlat)
-
-      this.renderAll()
-      this.redoStack.length = 0
-      if (cursorPos) this.restoreCursor(cursorPos)
-      this.emitChange()
-    } else {
-      this.insert(template.replace('${sel}', placeholder))
-    }
+    this.focusRoot()
+    this.insert(template.replace('${sel}', () => this.selectedText() ?? placeholder))
   }
 
   // ---------------------------------------------------------------------------
@@ -339,77 +1227,22 @@ export class LiveEditor {
   // Undo / Redo
   // ---------------------------------------------------------------------------
 
-  private snap(cursor?: { line: number; offset: number } | null): Snapshot {
-    const lines = [...this.lines]
-    return { lines, text: lines.join('\n'), cursor: cursor ?? this.saveCursor() }
-  }
-
-  private pushSnapshot(): void {
-    const s = this.snap()
-    const top = this.undoStack[this.undoStack.length - 1]
-    // Skip if content identical to top
-    if (top && top.text === s.text) return
-    this.undoStack.push(s)
-    if (this.undoStack.length > MAX_HISTORY) this.undoStack.shift()
-  }
-
-  private recordChange(): void {
-    const now = Date.now()
-    if (now - this.lastSnapshotTime > MERGE_WINDOW) {
-      // Enough time passed — save the pending state as an undo point
-      if (this.pendingSnapshot) {
-        const top = this.undoStack[this.undoStack.length - 1]
-        if (!top || top.text !== this.pendingSnapshot.text) {
-          this.undoStack.push(this.pendingSnapshot)
-          if (this.undoStack.length > MAX_HISTORY) this.undoStack.shift()
-        }
-      }
-    }
-    this.pendingSnapshot = this.snap()
-    this.lastSnapshotTime = now
-    this.redoStack.length = 0
-  }
-
   public undo(): void {
-    // Flush any pending snapshot first
-    if (this.pendingSnapshot) {
-      const top = this.undoStack[this.undoStack.length - 1]
-      if (!top || top.text !== this.pendingSnapshot.text) {
-        this.undoStack.push(this.pendingSnapshot)
-      }
-      this.pendingSnapshot = null
-    }
-
-    // Save current state to redo stack
-    this.redoStack.push(this.snap())
-
-    const prev = this.undoStack.pop()
-    if (!prev) { this.redoStack.pop(); return }
-
-    // If popped state is same as current, pop one more
-    if (prev.text === this.lines.join('\n')) {
-      const prev2 = this.undoStack.pop()
-      if (!prev2) { this.undoStack.push(prev); this.redoStack.pop(); return }
-      this.applySnapshot(prev2)
-    } else {
-      this.applySnapshot(prev)
-    }
+    this.travel(this.settings.editable && this.history.undo(this.lines))
   }
 
   public redo(): void {
-    const next = this.redoStack.pop()
-    if (!next) return
-
-    // Push current to undo
-    this.undoStack.push(this.snap())
-    this.pendingSnapshot = null
-    this.applySnapshot(next)
+    this.travel(this.settings.editable && this.history.redo(this.lines))
   }
 
-  private applySnapshot(s: Snapshot): void {
-    this.lines = [...s.lines]
-    this.renderAll()
-    if (s.cursor) this.restoreCursor(s.cursor)
+  private travel(step: ReturnType<History['undo']> | false): void {
+    if (!step) return
+    this.clearCursors()
+    this.lines = step.lines
+    this.render()
+    if (step.selection) this.restoreSelection(step.selection, 'visible')
+    this.syncFocus()
+    this.emitChange()
   }
 
   // ---------------------------------------------------------------------------
@@ -417,108 +1250,1147 @@ export class LiveEditor {
   // ---------------------------------------------------------------------------
 
   private emitChange(): void {
+    this.queueStats()
     if (this.changeCallback) this.changeCallback(this.getValue())
+  }
+
+  private normalizeInputText(text: string): string {
+    return text.replace(/\r\n?/g, '\n')
+  }
+
+  private toLines(text: string): string[] {
+    return this.normalizeInputText(text).split('\n')
+  }
+
+  private positionToDom(pos: TextPosition): { node: Node; offset: number } | null {
+    const el = lineElement(this.root, pos.line)
+    if (!el) return null
+    return setFlatOffset(el, Math.max(0, Math.min(pos.offset, this.lines[pos.line]?.length ?? 0)))
+  }
+
+  private saveSelection(): SelectionSnapshot | null {
+    const sel = selectionOf(this.root)
+    if (!sel || sel.rangeCount === 0 || !sel.anchorNode || !sel.focusNode) return null
+    if (!this.root.contains(sel.anchorNode) || !this.root.contains(sel.focusNode)) return null
+
+    const anchor = this._rangeEndpointToLineOffset(sel.anchorNode, sel.anchorOffset)
+    const focus = this._rangeEndpointToLineOffset(sel.focusNode, sel.focusOffset)
+    if (!anchor || !focus) return null
+    return { anchor, focus }
+  }
+
+  private restoreSelection(selection: SelectionSnapshot, scroll: ScrollMode = this.scrollMode): void {
+    this.remembered = selection
+    this.revealHiddenLine(selection.focus.line)
+    const anchor = this.positionToDom(selection.anchor)
+    const focus = this.positionToDom(selection.focus)
+    const sel = selectionOf(this.root)
+    if (!anchor || !focus || !sel) return
+
+    let restored = false
+    try {
+      if (typeof sel.setBaseAndExtent === 'function') {
+        sel.setBaseAndExtent(anchor.node, anchor.offset, focus.node, focus.offset)
+        restored = true
+      } else {
+        const anchorFlat = this._lineOffsetToFlat(selection.anchor.line, selection.anchor.offset)
+        const focusFlat = this._lineOffsetToFlat(selection.focus.line, selection.focus.offset)
+        const range = docOf(this.root).createRange()
+        if (anchorFlat !== null && focusFlat !== null && anchorFlat > focusFlat) {
+          range.setStart(focus.node, focus.offset)
+          range.setEnd(anchor.node, anchor.offset)
+        } else {
+          range.setStart(anchor.node, anchor.offset)
+          range.setEnd(focus.node, focus.offset)
+        }
+        sel.removeAllRanges()
+        sel.addRange(range)
+        restored = true
+      }
+    } catch { /* best-effort */ }
+
+    if (restored) {
+      this.scrollMode = scroll
+      this.scroller.queue(scroll)
+    }
+  }
+  /** Destapa una línea que el render tiene escondida (plegado, tabla dibujada, gráfico…). */
+  protected revealHiddenLine(line: number): void {
+    if (this.folding?.isHidden(line)) this.folding.revealLine(line)
+  }
+
+  /** ¿La línea está ahora mismo sustituida por algo dibujado (tabla, gráfico)? */
+  protected isDrawnLine(_line: number): boolean {
+    return false
+  }
+
+  private getTextSelection(): TextSelection | null {
+    const sel = selectionOf(this.root)
+    if (!sel || sel.rangeCount === 0 || !sel.anchorNode || !sel.focusNode) return null
+
+    const range = sel.getRangeAt(0)
+    if (
+      !this.root.contains(range.startContainer)
+      || !this.root.contains(range.endContainer)
+      || !this.root.contains(sel.anchorNode)
+      || !this.root.contains(sel.focusNode)
+    ) return null
+
+    const start = this._rangeEndpointToLineOffset(range.startContainer, range.startOffset)
+    const end = this._rangeEndpointToLineOffset(range.endContainer, range.endOffset)
+    const anchor = this._rangeEndpointToLineOffset(sel.anchorNode, sel.anchorOffset)
+    const focus = this._rangeEndpointToLineOffset(sel.focusNode, sel.focusOffset)
+    if (!start || !end || !anchor || !focus) return null
+
+    const startFlat = this._lineOffsetToFlat(start.line, start.offset)
+    const endFlat = this._lineOffsetToFlat(end.line, end.offset)
+    if (startFlat === null || endFlat === null) return null
+
+    return {
+      anchor,
+      focus,
+      start,
+      end,
+      startFlat: Math.min(startFlat, endFlat),
+      endFlat: Math.max(startFlat, endFlat),
+      isCollapsed: sel.isCollapsed || startFlat === endFlat,
+    }
+  }
+
+  private replaceCurrentSelection(text: string, kind: EditKind = 'other'): boolean {
+    const state = this.textState()
+    return state ? this.replaceFlatRange(Math.min(state.anchor, state.head), Math.max(state.anchor, state.head), text, kind) : false
+  }
+  private replaceFlatRange(startFlat: number, endFlat: number, text: string, kind: EditKind = 'other'): boolean {
+    const length = this.getValue().length
+    const from = Math.max(0, Math.min(startFlat, length))
+    const to = Math.max(from, Math.min(endFlat, length))
+    const insert = this.normalizeInputText(text)
+    if (from === to && insert.length === 0) return false
+    const at = from + insert.length
+    return this.applyTextEdit({ changes: [{ from, to, insert }], anchor: at, head: at }, kind)
+  }
+
+  // ---------------------------------------------------------------------------
+  // Edición con el texto primero
+  //
+  // El navegador no toca el DOM al teclear: el cambio se aplica a `lines`, se
+  // repinta lo afectado y se coloca la selección. Así no se cuelan espacios
+  // duros ni se descuadra el cursor al releer el DOM.
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Único punto por el que cambia el texto: anota el paso de deshacer y
+   * repinta. No toca la selección ni avisa a la app. `false` si no hay cambio.
+   * `force`: también en solo lectura. `cosmetic`: solo recoloca lo que ya había (alinear una tabla); se deshace con lo anterior.
+   */
+  private commitLines(
+    next: string[],
+    step: { kind?: EditKind; before?: SelectionSnapshot | null; after?: SelectionSnapshot | null; cosmetic?: boolean; force?: boolean } = {},
+  ): boolean {
+    const previous = this.lines
+    if (!this.settings.editable && !step.force) return false
+    if (!lineDiff(previous, next)) return false
+    const live = this.saveSelection()
+    const before = step.before === undefined ? live : step.before
+    this.lines = next
+    if (!live && this.remembered) this.remembered = mapSelection(previous, next, this.remembered)
+    const selection = { before, after: step.after ?? null }
+    if (step.cosmetic && previous.length === next.length) this.history.amend(previous, next, selection)
+    else this.history.record(previous, next, selection, step.kind ?? 'other')
+    this.render()
+    return true
+  }
+
+  /** Las features que reformatean su propio DOM (tablas) dejan teclear al navegador. */
+  protected handlesTextInputNatively(): boolean {
+    return false
+  }
+
+  private textState(): TextState | null {
+    const selection = this.getTextSelection()
+    if (selection) {
+      const anchor = this._lineOffsetToFlat(selection.anchor.line, selection.anchor.offset)
+      const head = this._lineOffsetToFlat(selection.focus.line, selection.focus.offset)
+      if (anchor !== null && head !== null) return { doc: this.getValue(), anchor, head }
+    }
+    return { doc: this.getValue(), ...this.getSelection() }
+  }
+  private applyTextEdit(edit: TextEdit, kind: EditKind = 'other', keepCursors = false): boolean {
+    if (!this.settings.editable && edit.changes.length) return false
+    if (!keepCursors) this.clearCursors()
+    const next = edit.changes.length ? this.applyChanges(edit.changes) : this.lines
+    const after = { anchor: positionIn(next, edit.anchor), focus: positionIn(next, edit.head) }
+    const changed = this.commitLines(next, { kind, after })
+    const scroll: ScrollMode = !changed || kind === 'newline' ? 'safe' : 'visible'
+    this.restoreSelection(after, scroll)
+    if (changed) {
+      this.syncFocus()
+      this.onEditSettled()
+      this.emitChange()
+    }
+    return true
+  }
+
+  /** Una edición terminó: ya está pintada y con el cursor en su sitio (deshacer no pasa por aquí). */
+  protected onEditSettled(): void {
+    // Override in LiveEditorPlus
+  }
+
+  /** Las líneas tras unos cambios; las que no se tocan son las mismas de antes. */
+  private applyChanges(changes: TextChange[]): string[] {
+    const lines = [...this.lines]
+    // De abajo arriba, para que los offsets de los demás sigan valiendo.
+    // Dos cambios en el mismo sitio quedan en el orden en que vienen.
+    for (const change of [...changes].reverse().sort((a, b) => b.from - a.from || b.to - a.to)) {
+      const from = positionIn(lines, change.from)
+      const to = change.to === change.from ? from : positionIn(lines, change.to)
+      const text = lines[from.line].slice(0, from.offset) + this.normalizeInputText(change.insert) + lines[to.line].slice(to.offset)
+      lines.splice(from.line, to.line - from.line + 1, ...text.split('\n'))
+    }
+    return lines
+  }
+
+  /** Un texto tecleado: reglas de pares y envoltura, o sustituir la selección. */
+  private typeText(raw: string): boolean {
+    const text = normalizeTypedText(raw)
+    if (this.extraCursors.length && text) return this.runMulti({ kind: 'insert', text })
+    const state = this.textState()
+    if (!state || !text) return false
+    const ruled = text.length === 1
+      ? this.pairRule(state, text)
+      : null
+    const from = Math.min(state.anchor, state.head)
+    const to = Math.max(state.anchor, state.head)
+    const at = from + text.length
+    const done = this.applyTextEdit(ruled ?? { changes: [{ from, to, insert: text }], anchor: at, head: at }, 'type')
+    // Teclados chinos: 【【 y 】】 se convierten en [[ y ]].
+    if (text === '【' || text === '】') {
+      const after = this.textState()
+      if (after && after.anchor === after.head && after.doc.slice(after.head - 2, after.head) === text + text) {
+        const pair = text === '【' ? '[[' : ']]'
+        this.applyTextEdit({ changes: [{ from: after.head - 2, to: after.head, insert: pair }], anchor: after.head, head: after.head }, 'type')
+      }
+    }
+    this.completion?.onTextInput()
+    return done
+  }
+
+  /** Envolver, cerrar o saltar un par, según los ajustes. */
+  private pairRule(state: TextState, text: string): TextEdit | null {
+    const { autoPairBrackets, autoPairMarkdown: autoPairMarks } = this.settings
+    const wraps = isBracket(text) ? autoPairBrackets : isMark(text) ? autoPairMarks : true
+    return (wraps ? wrapSelection(state, text) : null)
+      ?? (autoPairBrackets ? skipClosing(state, text) ?? autoPair(state, text) : null)
+      ?? (autoPairMarks ? autoPairMarkdown(state, text) : null)
+  }
+
+  /** Aplica una regla sobre el estado actual; `false` si no aplica. */
+  private runRule(rule: (state: TextState) => TextEdit | null, kind: EditKind = 'other'): boolean {
+    const state = this.textState()
+    const edit = state ? rule(state) : null
+    return edit ? this.applyTextEdit(edit, kind) : false
+  }
+
+  /** Formato en línea: pone, amplía o quita las marcas. */
+  private runFormat(kind: InlineKind): boolean {
+    return this.runRule((state) => toggleFormat(state, kind))
+  }
+
+  // ---------------------------------------------------------------------------
+  // Varios cursores
+  // ---------------------------------------------------------------------------
+
+  /** Aplica `op` en el cursor principal y en los extra (un paso de deshacer). */
+  private runMulti(op: MultiOp): boolean {
+    const state = this.textState()
+    if (!state) return false
+    const carets = [
+      { anchor: state.anchor, head: state.head },
+      ...this.extraCursors.map((pos) => ({ anchor: this.extraAnchors.get(pos) ?? pos, head: pos })),
+    ]
+    const result = multiCursorEdit(state.doc, carets, op)
+    if (!result.changes.length) return false
+    this.extraAnchors.clear()
+    const [main, ...extras] = result.carets
+    this.extraCursors = [...new Set(extras.filter((pos) => pos !== main))]
+    const kind = op.kind === 'insert' ? (op.text.includes('\n') ? 'newline' : 'type') : 'delete'
+    this.applyTextEdit({ changes: result.changes, anchor: main, head: main }, kind, true)
+    this.paintCursors()
+    return true
+  }
+
+  /** Añade un cursor en la línea de arriba (-1) o abajo (1) del más extremo, en la misma columna. */
+  private addCursor(direction: -1 | 1): boolean {
+    const state = this.textState()
+    if (!state) return false
+    const all = [state.head, ...this.extraCursors]
+    const edge = direction > 0 ? Math.max(...all) : Math.min(...all)
+    const pos = this._flatToLineOffset(edge)
+    if (!pos) return false
+    const target = pos.line + direction
+    if (target < 0 || target >= this.lines.length) return true
+    const flat = this._lineOffsetToFlat(target, Math.min(pos.offset, this.lines[target].length))
+    if (flat !== null && flat !== state.head && !this.extraCursors.includes(flat)) this.extraCursors.push(flat)
+    this.paintCursors()
+    return true
+  }
+
+  /** Posición del modelo bajo un punto de la pantalla, o `null`. */
+  positionFromPoint(x: number, y: number): TextPosition | null {
+    const point = caretFromPoint(this.root, x, y)
+    return point && this._rangeEndpointToLineOffset(point.node, point.offset)
+  }
+
+  /** Alt+clic: pone (o quita) un cursor extra en el punto. */
+  private toggleCursorAt(x: number, y: number): boolean {
+    const pos = this.positionFromPoint(x, y)
+    const flat = pos ? this._lineOffsetToFlat(pos.line, pos.offset) : null
+    if (flat === null) return false
+    const state = this.textState()
+    if (state && state.head === flat) return true
+    const index = this.extraCursors.indexOf(flat)
+    if (index >= 0) this.extraCursors.splice(index, 1)
+    else {
+      if (!state) return false
+      this.extraCursors.push(flat)
+    }
+    this.paintCursors()
+    return true
+  }
+
+  private clearCursors(): void {
+    if (!this.extraCursors.length) return
+    this.extraCursors = []
+    this.extraAnchors.clear()
+    this.paintCursors()
+  }
+
+  /**
+   * Ctrl+Mayús+D: sin selección, selecciona la palabra; con ella, añade la
+   * siguiente aparición como otra selección. Con `all` (Ctrl+Mayús+L), todas.
+   */
+  private selectOccurrence(all: boolean): boolean {
+    const state = this.textState()
+    if (!state) return false
+    let from = Math.min(state.anchor, state.head)
+    let to = Math.max(state.anchor, state.head)
+    let wholeWord = false
+    if (from === to) {
+      const word = wordRangeAt(state.doc, state.head)
+      if (!word) return true
+      from = word.from
+      to = word.to
+      wholeWord = true
+      if (!all) {
+        this.restoreSelectionByFlat(from, to)
+        return true
+      }
+    }
+    const text = state.doc.slice(from, to)
+    if (all) {
+      this.extraCursors = []
+      this.extraAnchors.clear()
+      for (const range of allOccurrences(state.doc, text, wholeWord)) {
+        if (range.from === from) continue
+        this.extraCursors.push(range.to)
+        this.extraAnchors.set(range.to, range.from)
+      }
+      this.restoreSelectionByFlat(from, to)
+      this.paintCursors()
+      return true
+    }
+    const taken = [{ from, to }, ...this.extraCursors.map((head) => ({ from: this.extraAnchors.get(head) ?? head, to: head }))]
+    const last = taken.reduce((a, b) => (a.from > b.from ? a : b))
+    const next = nextOccurrence(state.doc, text, last.to, taken, wholeWord)
+    if (!next) return true
+    this.extraCursors.push(next.to)
+    this.extraAnchors.set(next.to, next.from)
+    this.paintCursors()
+    return true
+  }
+
+  /** Pinta las selecciones de los cursores extra con `CSS.highlights` (sin tocar el DOM). */
+  private paintExtraSelections(): void {
+    const ranges: Range[] = []
+    for (const head of this.extraCursors) {
+      const anchor = this.extraAnchors.get(head)
+      if (anchor === undefined || anchor === head) continue
+      const a = this._flatToLineOffset(Math.min(anchor, head))
+      const b = this._flatToLineOffset(Math.max(anchor, head))
+      const start = a ? this.positionToDom(a) : null
+      const end = b ? this.positionToDom(b) : null
+      if (!start || !end) continue
+      const range = rangeBetween(start, end)
+      if (range) ranges.push(range)
+    }
+    paintHighlight('veloxmd-extra-selection', this, ranges, this.root)
+  }
+
+  /** Mueve los cursores extra como el principal: por carácter o por palabra; `extend` amplía su selección. */
+  private moveExtraCursors(direction: -1 | 1, byWord: boolean, extend: boolean): void {
+    const doc = this.getValue()
+    const anchors = new Map<number, number>()
+    const moved = new Set<number>()
+    for (const head of this.extraCursors) {
+      const anchor = this.extraAnchors.get(head) ?? head
+      const next = !extend && anchor !== head
+        ? (direction < 0 ? Math.min(anchor, head) : Math.max(anchor, head))
+        : byWord ? moveByGroup(doc, head, direction) : moveByChar(doc, head, direction)
+      moved.add(next)
+      if (extend && next !== anchor) anchors.set(next, anchor)
+    }
+    this.extraCursors = [...moved]
+    this.extraAnchors = anchors
+    this.paintCursors()
+  }
+
+  /** Dibuja los cursores extra (una raya fina) sin tocar el texto. */
+  private paintCursors(): void {
+    this.paintExtraSelections()
+    if (!this.extraCursors.length) {
+      if (this.cursorLayer) this.cursorLayer.replaceChildren()
+      return
+    }
+    if (!this.cursorLayer) {
+      this.cursorLayer = document.createElement('div')
+      this.cursorLayer.className = 'veloxmd-cursor-layer'
+      this.cursorLayer.setAttribute('aria-hidden', 'true')
+      this.wrapper.appendChild(this.cursorLayer)
+      this.offOutside.push(
+        listenOutside(this.root, 'window', 'scroll', () => this.paintCursors(), true),
+        listenOutside(this.root, 'window', 'resize', () => this.paintCursors()),
+      )
+    }
+    const box = this.wrapper.getBoundingClientRect()
+    const marks: HTMLElement[] = []
+    for (const flat of this.extraCursors) {
+      const pos = this._flatToLineOffset(flat)
+      const dom = pos ? this.positionToDom(pos) : null
+      if (!pos || !dom) continue
+      let rect: DOMRect | null = null
+      try {
+        const range = docOf(this.root).createRange()
+        range.setStart(dom.node, dom.offset)
+        range.setEnd(dom.node, dom.offset)
+        rect = range.getClientRects()[0] ?? null
+      } catch { /* posición no válida */ }
+      const lineEl = lineElement(this.root, pos.line)
+      if (!rect || (rect.height === 0 && lineEl)) {
+        const lineRect = lineEl?.getBoundingClientRect()
+        if (!lineRect) continue
+        const padding = lineEl ? parseFloat(getComputedStyle(lineEl).paddingLeft) || 0 : 0
+        rect = new DOMRect(lineRect.left + padding, lineRect.top, 0, lineRect.height)
+      }
+      const mark = document.createElement('div')
+      mark.className = 'veloxmd-extra-cursor'
+      mark.style.left = `${rect.left - box.left}px`
+      mark.style.top = `${rect.top - box.top}px`
+      mark.style.height = `${rect.height}px`
+      marks.push(mark)
+    }
+    this.cursorLayer.replaceChildren(...marks)
+  }
+
+  /** Los rangos de todos los cursores, en orden de texto. */
+  private allRanges(state: TextState): Array<{ from: number; to: number }> {
+    return [
+      { from: Math.min(state.anchor, state.head), to: Math.max(state.anchor, state.head) },
+      ...this.extraCursors.map((head) => {
+        const anchor = this.extraAnchors.get(head) ?? head
+        return { from: Math.min(anchor, head), to: Math.max(anchor, head) }
+      }),
+    ].sort((a, b) => a.from - b.from)
+  }
+
+  private selectedText(): string | null {
+    const selection = this.getTextSelection()
+    if (!selection || selection.isCollapsed) return null
+    return this.getValue().slice(selection.startFlat, selection.endFlat)
+  }
+
+  // ---------------------------------------------------------------------------
+  // Borrar, sangrar y moverse
+  // ---------------------------------------------------------------------------
+
+  private deleteBy(direction: -1 | 1, unit: DeleteUnit = 'character'): boolean {
+    const comfort = this.comfort?.getOptions()
+    const tabSize = comfort?.tabSize ?? 2
+    return this.runRule((state) => deleteText(state, direction, unit, tabSize, tabSize), 'delete')
+  }
+
+  /** Tab: sangra las líneas seleccionadas (o el elemento de lista); sin selección, inserta la sangría. */
+  private handleTab(reverse: boolean): boolean {
+    if (this.runRule((state) => indentListItem(state, reverse))) return true
+    const state = this.textState()
+    if (!state) return false
+    if (reverse || state.anchor !== state.head) return this.runRule((s) => indentLines(s, reverse, this.indentUnit()))
+    return this.replaceCurrentSelection(this.indentUnit())
+  }
+
+  /** Un elemento de lista se mueve con sus hijos; si no, la línea. */
+  private moveSelectedLines(direction: -1 | 1): boolean {
+    if (!this.settings.smartLists) return this.runRule((state) => moveLines(state, direction))
+    return this.runRule(withRenumber((state) => moveListBlock(state, direction) ?? moveLines(state, direction)))
+  }
+
+  /** Enter: sigue la lista, conserva la sangría o abre el par vacío; con Mayús, salto sin marcador. */
+  private handleEnter(shift: boolean): boolean {
+    if (!this.settings.smartLists) return this.runRule((state) => newlineAndIndent(state, this.indentUnit()), 'newline')
+    if (shift) {
+      return this.runRule(newlineIndentOnly, 'newline') || this.replaceCurrentSelection('  \n', 'newline')
+    }
+    const fold = this.foldAtCaret()
+    if (fold && this.runRule(withRenumber((state) => enterAfterFold(state, fold)), 'newline')) return true
+    return this.runRule(withRenumber((state) => enterOnParent(state) ?? continueList(state)), 'newline')
+      || this.runRule((state) => newlineAndIndent(state, this.indentUnit()), 'newline')
+  }
+
+  /** El tramo plegado de la línea del cursor, o `null`. */
+  private foldAtCaret(): { from: number; to: number } | null {
+    const line = this.saveSelection()?.focus.line
+    return line === undefined ? null : this.folding?.foldedRange(line) ?? null
+  }
+
+  /** Mueve (o copia) un tramo de texto a `at` y lo deja seleccionado. */
+  private moveText(from: number, to: number, at: number, copy: boolean): void {
+    const text = this.getValue().slice(from, to)
+    const changes: TextChange[] = [{ from: at, to: at, insert: text }]
+    if (!copy) changes.push({ from, to, insert: '' })
+    const start = !copy && at > from ? at - (to - from) : at
+    this.root.focus({ preventScroll: true })
+    this.applyTextEdit({ changes, anchor: start, head: start + text.length })
+  }
+
+  /** Lo que inserta Tab: un tabulador o `tabSize` espacios (ajustes de comodidad). */
+  private indentUnit(): string {
+    return this.comfort?.getIndentUnit() ?? '  '
+  }
+
+  /** Comodidades: línea activa, guías, números de línea, ancho legible, sangría… */
+  setComfortOptions(options: Partial<ComfortOptions>): void {
+    this.comfort?.setOptions(options)
+  }
+
+  getComfortOptions(): ComfortOptions | null {
+    return this.comfort?.getOptions() ?? null
+  }
+
+  private restoreSelectionByFlat(anchorFlat: number, focusFlat: number, scroll: ScrollMode = 'safe'): boolean {
+    const length = this.getValue().length
+    const anchor = this._flatToLineOffset(Math.max(0, Math.min(anchorFlat, length)))
+    const focus = this._flatToLineOffset(Math.max(0, Math.min(focusFlat, length)))
+    if (!anchor || !focus) return false
+    this.restoreSelection({ anchor, focus }, scroll)
+    return true
+  }
+
+  /** Lleva el cursor a `target`; con `extend`, amplía la selección. */
+  private moveHead(target: number, extend: boolean): boolean {
+    const state = this.textState()
+    return state ? this.restoreSelectionByFlat(extend ? state.anchor : target, target) : false
+  }
+
+  private moveHorizontal(direction: -1 | 1, extend: boolean, byWord: boolean): boolean {
+    const state = this.textState()
+    if (!state) return false
+    if (state.anchor !== state.head && !extend) return this.moveHead(this.edgeOf(state, direction), false)
+    return this.moveHead(byWord ? moveByGroup(state.doc, state.head, direction) : moveByChar(state.doc, state.head, direction), extend)
+  }
+
+  /** Hacia dónde avanza el texto con ← y →: de derecha a izquierda, al revés. */
+  private arrowDirection(key: string): -1 | 1 {
+    return (key === 'ArrowLeft') === (this.settings.direction === 'rtl') ? 1 : -1
+  }
+
+  private edgeOf(state: TextState, direction: -1 | 1): number {
+    return direction < 0 ? Math.min(state.anchor, state.head) : Math.max(state.anchor, state.head)
+  }
+
+  /**
+   * ↑ y ↓ los mueve el navegador, salvo dos casos: con texto seleccionado el
+   * cursor va a su borde, y junto a algo dibujado (una tabla, un gráfico) se
+   * entra en él en vez de saltarlo. `false` = que siga el navegador.
+   */
+  private moveVertical(direction: -1 | 1, extend: boolean): boolean {
+    const state = this.textState()
+    if (!state) return false
+    if (!extend && state.anchor !== state.head) return this.moveHead(this.edgeOf(state, direction), false)
+    const at = this._flatToLineOffset(state.head)
+    if (!at) return false
+    let next = at.line + direction
+    while (this.folding?.isHidden(next)) next += direction
+    if (next < 0 || next >= this.lines.length || !this.isDrawnLine(next) || !this.onEdgeRow(at, direction)) return false
+    const target = this._lineOffsetToFlat(next, Math.min(at.offset, this.lines[next].length))
+    return target === null ? false : this.moveHead(target, extend)
+  }
+
+  /** ¿El cursor está en la primera (o última) fila visual de su línea? */
+  private onEdgeRow(at: TextPosition, direction: -1 | 1): boolean {
+    const line = lineElement(this.root, at.line)?.getBoundingClientRect()
+    const caret = this.caretTarget()?.rect
+    if (!line || !caret) return true
+    const gap = direction < 0 ? caret.top - line.top : line.bottom - caret.bottom
+    return gap < Math.max(caret.height, 1) * 0.8
+  }
+
+  /**
+   * Inicio y Fin van al borde de la fila que se ve; pulsados otra vez, al de
+   * la línea entera. Inicio respeta la sangría y el marcador de la línea.
+   */
+  private moveToLineBoundary(direction: -1 | 1, extend: boolean): boolean {
+    const state = this.textState()
+    const at = state ? this._flatToLineOffset(state.head) : null
+    if (!state || !at) return false
+    const edge = this._lineOffsetToFlat(at.line, direction > 0 ? this.lines[at.line].length : 0)!
+    const row = this.visualRowEdge(state.head, direction, extend)
+    if (row !== null && row !== edge && row !== state.head) return true
+    if (direction > 0) return this.moveHead(edge, extend)
+    return this.runRule((s) => smartHome({ ...s, anchor: extend ? state.anchor : state.head, head: state.head }, extend)) || this.moveHead(edge, extend)
+  }
+
+  /** Mueve la selección al borde de la fila visual con el navegador y devuelve dónde quedó. */
+  private visualRowEdge(head: number, direction: -1 | 1, extend: boolean): number | null {
+    const selection = selectionOf(this.root)
+    if (!selection || typeof selection.modify !== 'function') return null
+    if (!extend && !selection.isCollapsed) this.moveHead(head, false)
+    selection.modify(extend ? 'extend' : 'move', direction > 0 ? 'forward' : 'backward', 'lineboundary')
+    return this.textState()?.head ?? null
+  }
+
+  private selectAll(): void {
+    this.restoreSelectionByFlat(0, this.getValue().length, 'none')
+  }
+
+  /** Cambia el DOM sin que parezca que lo cambió el navegador. */
+  protected runWithMutationSyncSuppressed(work: () => void): void {
+    // Dentro de otro cambio propio no hay nada ajeno que recoger.
+    if (this.ownDomWork++ === 0) this.collectDomMutations()
+    try {
+      work()
+    } finally {
+      this.ownDomWork--
+      this.mutationObserver?.takeRecords()
+    }
+  }
+
+  /** Recoge ya lo que el navegador haya cambiado por su cuenta. */
+  private collectDomMutations(): void {
+    const records = this.mutationObserver?.takeRecords()
+    if (records?.length) this.onDomMutations(records)
+  }
+
+  /** El navegador (o una extensión) tocó el DOM: apunta en qué líneas y relee luego su texto. */
+  private onDomMutations(records: MutationRecord[]): void {
+    let changed = false
+    for (const record of records) {
+      const element = record.target instanceof Element ? record.target : record.target.parentElement
+      if (element?.closest('[contenteditable="false"]')) continue
+      changed = true
+      const line = record.target === this.root ? -1 : lineIndexOf(this.root, record.target)
+      if (line < 0) this.foreignLines = 'all'
+      else if (this.foreignLines !== 'all') this.foreignLines.add(line)
+    }
+    if (changed) this.queueDomMutationSync()
+  }
+
+  /**
+   * El navegador cambió el DOM por su cuenta (una tabla, el corrector del
+   * móvil…): se lee el texto nuevo y se trata como una edición más.
+   */
+  private adoptDom(kind: EditKind, before: SelectionSnapshot | null, repaint: 'changed' | 'all' | 'none'): boolean {
+    const previous = this.lines
+    const after = this.saveSelection()
+    this.readLines()
+    if (!lineDiff(previous, this.lines)) {
+      this.lines = previous
+      return false
+    }
+    this.history.record(previous, this.lines, { before, after }, kind)
+    if (repaint === 'none') this.adoptPaintedLines()
+    // Con otro nº de líneas el DOM ya no casa con lo pintado: se rehace entero.
+    else if (repaint === 'all' || previous.length !== this.lines.length) this.renderAll()
+    else this.render()
+    if (after && repaint !== 'none') this.restoreSelection(after, 'visible')
+    return true
+  }
+
+  private queueDomMutationSync(): void {
+    if (this.rendering || this.mutationSyncQueued || this.composing) return
+
+    this.mutationSyncQueued = true
+    queueMicrotask(() => {
+      this.mutationSyncQueued = false
+      if (this.rendering || this.composing) return
+      if (this.adoptDom('other', this.selectionBeforeInput, 'all')) this.emitChange()
+    })
+  }
+
+  private onBeforeInput(e: InputEvent): void {
+    if (this.rendering) return
+    if (!this.settings.editable) {
+      e.preventDefault()
+      return
+    }
+    this.selectionBeforeInput = this.saveSelection()
+    if (this.composing && e.inputType === 'insertCompositionText') return
+    if (!e.cancelable) return
+
+    switch (e.inputType) {
+      case 'insertText': {
+        if (this.handlesTextInputNatively() || !e.data) return
+        e.preventDefault()
+        this.typeText(e.data)
+        break
+      }
+      case 'insertParagraph':
+        e.preventDefault()
+        this.handleEnter(false)
+        break
+      case 'insertLineBreak':
+        e.preventDefault()
+        this.handleEnter(true)
+        break
+      // El teclado del móvil corrige una palabra; el sistema pega o suelta texto.
+      case 'insertReplacementText':
+      case 'insertFromYank':
+      case 'insertFromDrop':
+      case 'insertFromPaste':
+      case 'insertFromPasteAsQuotation': {
+        const text = e.dataTransfer?.getData('text/plain') || e.data || ''
+        if (!text) return
+        e.preventDefault()
+        this.replaceTarget(e, text)
+        break
+      }
+      case 'deleteByCut':
+      case 'deleteByDrag':
+      case 'deleteContent':
+        e.preventDefault()
+        this.replaceTarget(e, '')
+        break
+      case 'insertTranspose':
+        e.preventDefault()
+        this.runRule(transposeChars)
+        break
+      case 'deleteContentBackward':
+        e.preventDefault()
+        this.deleteBy(-1)
+        break
+      case 'deleteContentForward':
+        e.preventDefault()
+        this.deleteBy(1)
+        break
+      case 'deleteWordBackward':
+        e.preventDefault()
+        this.deleteBy(-1, 'word')
+        break
+      case 'deleteWordForward':
+        e.preventDefault()
+        this.deleteBy(1, 'word')
+        break
+      case 'deleteEntireSoftLine':
+        e.preventDefault()
+        this.runRule(withRenumber(deleteLines))
+        break
+      case 'deleteHardLineBackward':
+      case 'deleteSoftLineBackward':
+        e.preventDefault()
+        this.deleteBy(-1, 'line')
+        break
+      case 'deleteHardLineForward':
+      case 'deleteSoftLineForward':
+        e.preventDefault()
+        this.deleteBy(1, 'line')
+        break
+      case 'historyUndo':
+        e.preventDefault()
+        this.undo()
+        break
+      case 'historyRedo':
+        e.preventDefault()
+        this.redo()
+        break
+      case 'formatBold':
+        e.preventDefault()
+        this.toggleInline('**', '**', 'bold')
+        break
+      case 'formatItalic':
+        e.preventDefault()
+        this.toggleInline('*', '*', 'italic')
+        break
+      case 'formatUnderline':
+        e.preventDefault()
+        this.toggleInline('<u>', '</u>', 'underline')
+        break
+      case 'formatStrikeThrough':
+        e.preventDefault()
+        this.toggleInline('~~', '~~', 'strikethrough')
+        break
+    }
+  }
+  /** Sustituye el rango que indica el navegador (o la selección) por `text`. */
+  private replaceTarget(e: InputEvent, text: string): void {
+    const target = e.getTargetRanges?.()[0]
+    const from = target ? this._rangeEndpointToLineOffset(target.startContainer, target.startOffset) : null
+    const to = target ? this._rangeEndpointToLineOffset(target.endContainer, target.endOffset) : null
+    const start = from ? this._lineOffsetToFlat(from.line, from.offset) : null
+    const end = to ? this._lineOffsetToFlat(to.line, to.offset) : null
+    if (start !== null && end !== null && start !== end) this.replaceFlatRange(start, end, text)
+    else this.replaceCurrentSelection(text)
   }
 
   protected onInput(): void {
     if (this.rendering) return
-    const cursor = this.saveCursor()
-    this.readLines()
-    this.recordChange()
-    if (!this.renderIncremental()) {
-      this.renderAll()
+    if (this.composing) {
+      this.readLines()
+      this.emitChange()
+      return
     }
-    if (cursor) this.restoreCursor(cursor)
-    this.emitChange()
+    if (this.adoptDom('type', this.selectionBeforeInput, 'changed')) this.emitChange()
   }
 
   protected onPaste(e: ClipboardEvent): void {
+    this.pasteTransfer(e)
     e.preventDefault()
-    const pastedText = e.clipboardData?.getData('text/plain') || ''
-    if (!pastedText) return
+  }
 
-    this.pushSnapshot() // save state before paste
+  /** Pega o suelta en la selección: archivos e imágenes como adjuntos, y lo demás como texto. */
+  private pasteTransfer(e: ClipboardEvent | DragEvent): void {
+    const data = 'clipboardData' in e ? e.clipboardData : (e as DragEvent).dataTransfer
+    if (!data) return
+    const pending = handleFilePaste(e, this.saveAttachment, { ...this.settings, imageName: this.labels.images.pastedImage })
+    if (e.defaultPrevented) void this.insertWhenReady(pending)
+    else this.pasteContent(transferText(data, this.settings))
+  }
 
-    const sel = window.getSelection()
-    const hasSelection = sel && sel.rangeCount > 0 && !sel.isCollapsed
+  /** Escribe en la selección de ahora un texto que aún se está preparando (guardar un adjunto tarda). */
+  private async insertWhenReady(pending: Promise<string | null>): Promise<void> {
+    const lines = this.lines
+    const selection = this.saveSelection() ?? this.remembered
+    const text = await pending.catch(() => null)
+    if (!text || !selection || !this.root.isConnected) return
+    const { anchor, focus } = mapSelection(lines, this.lines, selection)
+    const at = [anchor, focus].map(({ line, offset }) => this._lineOffsetToFlat(line, offset) ?? 0)
+    const [from, to] = [Math.min(...at), Math.max(...at)]
+    // Si entretanto se siguió escribiendo, el cursor se queda donde va quien escribe.
+    if (this.lines === lines) this.replaceFlatRange(from, to, text)
+    else this.edit([{ from, to, insert: text }])
+  }
 
-    if (hasSelection) {
-      const range = sel.getRangeAt(0)
-      if (this.root.contains(range.startContainer) && this.root.contains(range.endContainer)) {
-        const startPos = this._rangeEndpointToLineOffset(range.startContainer, range.startOffset)
-        const endPos = this._rangeEndpointToLineOffset(range.endContainer, range.endOffset)
-        if (startPos && endPos) {
-          const startFlat = this._lineOffsetToFlat(startPos.line, startPos.offset)
-          const endFlat = this._lineOffsetToFlat(endPos.line, endPos.offset)
-          if (startFlat !== null && endFlat !== null) {
-            const flatStart = Math.min(startFlat, endFlat)
-            const flatEnd = Math.max(startFlat, endFlat)
-            const fullText = this.getValue()
-            this.lines = (fullText.slice(0, flatStart) + pastedText + fullText.slice(flatEnd)).split('\n')
+  /** Elige archivos del disco y los inserta como adjuntos. */
+  private attachFiles(): boolean {
+    const save = this.saveAttachment
+    if (!save || !this.settings.editable) return false
+    const input = docOf(this.root).createElement('input')
+    input.type = 'file'
+    input.multiple = true
+    input.addEventListener('change', () => void this.insertWhenReady(saveFiles(Array.from(input.files ?? []), save)))
+    input.click()
+    return true
+  }
 
-            let remaining = flatStart + pastedText.length
-            let newLine = 0
-            for (let i = 0; i < this.lines.length; i++) {
-              if (remaining <= this.lines[i].length) { newLine = i; break }
-              remaining -= this.lines[i].length + 1
-              newLine = i + 1
-            }
+  /** Pega texto en la selección, encajándolo con la lista, el enlace o los cursores que haya. */
+  protected pasteContent(pasted: string): void {
+    const text = this.normalizeInputText(pasted)
+    if (!text) return
+    if (this.extraCursors.length && this.pasteInCursors(text)) return
+    if (this.linewiseCopy !== null && text === this.linewiseCopy && this.runRule((state) => pasteLinesAbove(state, text))) return
+    if (this.runRule((state) => pasteUrl(state, text) ?? (this.settings.smartLists ? collapseListMarker(state, text) : null))) return
+    this.replaceCurrentSelection(text)
+  }
 
-            this.renderAll()
-            this.restoreCursor({ line: newLine, offset: Math.max(0, remaining) })
-            this.redoStack.length = 0
-            this.emitChange()
-            return
-          }
+  /** Con varios cursores: una línea para cada uno si cuadran; si no, todo en cada uno. */
+  private pasteInCursors(text: string): boolean {
+    const state = this.textState()
+    if (!state) return false
+    const ranges = this.allRanges(state)
+    const lines = text.split('\n')
+    const each = lines.length === ranges.length
+    const changes = ranges.map((range, index) => ({ from: range.from, to: range.to, insert: each ? lines[index] : text }))
+    const ends = changes.map((change) => mapThrough(changes, change.to))
+    const main = ranges.findIndex((range) => range.from === Math.min(state.anchor, state.head))
+    this.extraAnchors.clear()
+    this.extraCursors = [...new Set(ends.filter((_, index) => index !== main))]
+    this.applyTextEdit({ changes, anchor: ends[main], head: ends[main] }, 'other', true)
+    this.paintCursors()
+    return true
+  }
+
+  protected transformCopiedText(text: string): string {
+    return text
+  }
+
+  /** ¿Copiar sin selección se lleva la línea entera? (en una tabla en edición, no). */
+  protected copiesWholeLine(): boolean {
+    return true
+  }
+
+  protected getToolbarElement(): HTMLElement | null {
+    return this.toolbar?.getElement() ?? null
+  }
+
+  protected restoreManagedSelection(selection: ManagedSelection | null | undefined): void {
+    if (selection) this.restoreSelection(selection)
+  }
+  /** Commit a DOM update already normalized by a feature controller. */
+  protected commitManagedDomInput(cursor?: TextPosition | null): void {
+    if (cursor) this.restoreCursor(cursor)
+    if (this.adoptDom('type', this.selectionBeforeInput, 'none')) this.emitChange()
+  }
+
+  /** Lo que se lleva copiar o cortar: la selección, las de todos los cursores o la línea entera. */
+  private copiedContent(): { text: string; changes: TextChange[]; linewise: boolean } | null {
+    const state = this.textState()
+    if (!state || !this.saveSelection()) return null
+    const ranges = this.allRanges(state)
+    const filled = ranges.filter((range) => range.from !== range.to)
+    if (filled.length) {
+      return {
+        text: filled.map((range) => state.doc.slice(range.from, range.to)).join('\n'),
+        changes: filled.map((range) => ({ ...range, insert: '' })),
+        linewise: false,
+      }
+    }
+    if (!this.copiesWholeLine()) return null
+    const lines = [...new Set(ranges.map((range) => this._flatToLineOffset(range.from)?.line ?? 0))]
+    return {
+      text: lines.map((line) => this.lines[line]).join('\n') + '\n',
+      changes: lines.map((line) => {
+        const from = this._lineOffsetToFlat(line, 0)!
+        const to = from + this.lines[line].length
+        return to < state.doc.length ? { from, to: to + 1, insert: '' } : { from: Math.max(0, from - 1), to, insert: '' }
+      }),
+      linewise: true,
+    }
+  }
+
+  private writeClipboard(e: ClipboardEvent, content: { text: string; linewise: boolean }, text: string): void {
+    e.clipboardData?.setData('text/plain', text)
+    e.clipboardData?.setData('text/markdown', text)
+    // Copiar con formato: al pegar en Word o en el correo llega con estilo.
+    e.clipboardData?.setData('text/html', this.clipboardHtml(text))
+    e.preventDefault()
+    this.linewiseCopy = content.linewise ? text : null
+  }
+
+  protected onCopy(e: ClipboardEvent): void {
+    if (this.images?.handleCopy(e)) return
+    const content = this.copiedContent()
+    if (content) this.writeClipboard(e, content, this.transformCopiedText(content.text))
+  }
+
+  private onCut(e: ClipboardEvent): void {
+    if (this.images?.handleCopy(e)) return
+    const content = this.copiedContent()
+    if (!content) return
+    this.writeClipboard(e, content, content.text)
+    const { changes } = content
+    const state = this.textState()
+    if (!state) return
+    const at = mapThrough(changes, Math.min(state.anchor, state.head))
+    this.applyTextEdit({ changes, anchor: at, head: at })
+  }
+
+  private onCompositionStart(): void {
+    if (this.composing) return
+    this.composing = true
+    this.compositionStart = { lines: this.lines, selection: this.saveSelection() }
+  }
+
+  private onCompositionEnd(): void {
+    if (!this.composing) return
+    this.composing = false
+    const start = this.compositionStart
+    this.compositionStart = null
+    const selection = this.saveSelection()
+    this.readLines()
+    const previous = start?.lines ?? this.prevLines
+    this.history.record(previous, this.lines, { before: start?.selection ?? null, after: selection }, 'type')
+    // Aunque el texto sea el mismo, el navegador pudo dejar nodos sueltos.
+    if (previous.length !== this.lines.length || !lineDiff(this.prevLines, this.lines)) this.renderAll()
+    else this.render()
+    if (selection) this.restoreSelection(selection, 'visible')
+    this.emitChange()
+  }
+
+  /** Teclas que también valen en solo lectura: seleccionar todo, buscar, plegar y seguir enlaces. */
+  private isReadingKey(e: KeyboardEvent): boolean {
+    if (e.key === 'Escape' || e.key === 'F3') return true
+    if (!(e.ctrlKey || e.metaKey || e.altKey)) return false
+    return ['a', 'f', 'g'].includes(e.key.toLowerCase()) || e.code === 'BracketLeft' || e.code === 'BracketRight' || e.key === 'Enter' && (this.links?.handleKey(e) ?? false)
+  }
+
+  protected onKeyDown(e: KeyboardEvent): void {
+    // AltGr escribe caracteres (`[`, `~`, `@`…): nunca es un atajo.
+    if (isTypedCharacter(e)) return
+    const command = e.ctrlKey || e.metaKey
+    this.scrollMode = 'safe'
+    if (!this.settings.editable && !this.isReadingKey(e)) return
+    if (this.images?.handleKey(e)) return
+    if (this.completion?.handleKey(e)) return
+
+    if (e.key === 'Escape' && !this.extraCursors.length && this.search?.isOpen()) {
+      e.preventDefault()
+      this.search.close()
+      return
+    }
+
+    // Ctrl+Espacio: sugerencias.
+    if (e.code === 'Space' && command && !e.shiftKey && !e.altKey) {
+      e.preventDefault()
+      this.completion?.open()
+      return
+    }
+
+    // Ctrl+F: buscar; Ctrl+H: buscar y reemplazar.
+    if ((e.key.toLowerCase() === 'f' || e.key.toLowerCase() === 'h') && command && !e.shiftKey && !e.altKey) {
+      e.preventDefault()
+      this.openSearch(e.key.toLowerCase() === 'h')
+      return
+    }
+
+    // F3 y Ctrl+G: siguiente coincidencia (con Mayús, la anterior).
+    if ((e.key === 'F3' && !command || e.key.toLowerCase() === 'g' && command) && !e.altKey) {
+      e.preventDefault()
+      if (!this.search?.isOpen()) this.openSearch()
+      else if (e.shiftKey) this.search.previous()
+      else this.search.next()
+      return
+    }
+
+    // Plegado: Ctrl+Mayús+[ / ] pliega o despliega aquí; con Alt además, todo.
+    if (command && e.shiftKey && (e.code === 'BracketLeft' || e.code === 'BracketRight')) {
+      e.preventDefault()
+      const fold = e.code === 'BracketLeft'
+      if (e.altKey) {
+        if (fold) this.folding?.foldAll()
+        else this.folding?.unfoldAll()
+      } else if (fold) this.folding?.foldMore()
+      else this.folding?.foldLess()
+      return
+    }
+
+    if (this.extraCursors.length) {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        this.clearCursors()
+        return
+      }
+      if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !e.altKey) {
+        this.moveExtraCursors(this.arrowDirection(e.key), command, e.shiftKey)
+      } else if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'].includes(e.key) && !(command && e.altKey)) {
+        this.clearCursors()
+      } else if (!this.composing && !e.isComposing && !command && !e.altKey) {
+        if (e.key === 'Backspace' || e.key === 'Delete' || e.key === 'Enter') {
+          e.preventDefault()
+          this.runMulti(e.key === 'Enter'
+            ? { kind: 'insert', text: '\n' }
+            : { kind: e.key === 'Backspace' ? 'deleteBackward' : 'deleteForward' })
+          return
         }
       }
     }
 
-    // No selection — insert at cursor
-    const cursor = this.saveCursor()
-    if (!cursor) {
-      this.lines = (this.getValue() + pastedText).split('\n')
-      this.renderAll()
-      this.redoStack.length = 0
+    // Añadir cursor arriba o abajo: Ctrl+Alt+↑/↓.
+    if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && command && e.altKey && !e.shiftKey) {
+      e.preventDefault()
+      this.addCursor(e.key === 'ArrowUp' ? -1 : 1)
       return
     }
 
-    let charsBefore = 0
-    for (let i = 0; i < cursor.line && i < this.lines.length; i++) {
-      charsBefore += this.lines[i].length + 1
-    }
-    charsBefore += cursor.offset
+    if (this.links?.handleKey(e)) return
 
-    const fullText = this.getValue()
-    const newText = fullText.slice(0, charsBefore) + pastedText + fullText.slice(charsBefore)
-    this.lines = newText.split('\n')
-
-    let remaining = charsBefore + pastedText.length
-    let newLine = 0
-    for (let i = 0; i < this.lines.length; i++) {
-      if (remaining <= this.lines[i].length) {
-        newLine = i
-        break
-      }
-      remaining -= this.lines[i].length + 1
-      newLine = i + 1
-    }
-
-    this.renderAll()
-    this.restoreCursor({ line: newLine, offset: Math.max(0, remaining) })
-    this.redoStack.length = 0
-    this.emitChange()
-  }
-
-  protected onKeyDown(e: KeyboardEvent): void {
-    if (e.key === 'Tab') {
+    if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey) {
       e.preventDefault()
-      document.execCommand('insertText', false, '  ')
+      this.handleTab(e.shiftKey)
+      return
+    }
+
+    if (this.composing || e.isComposing) return
+
+    // Ctrl+Enter: línea nueva debajo sin partir la actual (con Mayús, encima).
+    if (e.key === 'Enter' && command && !e.altKey) {
+      e.preventDefault()
+      this.runRule(withRenumber((state) => insertBlankLine(state, e.shiftKey)), 'newline')
+      return
+    }
+
+    if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault()
+      this.handleEnter(e.shiftKey)
+      return
+    }
+
+    if (e.key === 'Backspace' && !e.altKey) {
+      e.preventDefault()
+      const pairs = this.settings.autoPairBrackets || this.settings.autoPairMarkdown
+      if (!command && pairs && this.runRule(deletePair, 'delete')) return
+      this.deleteBy(-1, deleteUnitOf(e))
+      return
+    }
+
+    if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && e.altKey && !e.ctrlKey && !e.metaKey) {
+      e.preventDefault()
+      const direction = e.key === 'ArrowUp' ? -1 : 1
+      if (e.shiftKey) {
+        // Mayús+Alt+↑/↓: duplicar líneas.
+        this.runRule(withRenumber((state) => duplicateLines(state, direction)))
+        return
+      }
+      this.moveSelectedLines(direction)
+      return
+    }
+
+    // Mayús+Supr es cortar: lo dispara el navegador como evento `cut`.
+    if (e.key === 'Delete' && !e.altKey && !(e.shiftKey && !command)) {
+      e.preventDefault()
+      this.deleteBy(1, deleteUnitOf(e))
+      return
+    }
+
+    const key = e.key.toLowerCase()
+    const usesCommandKey = e.ctrlKey || e.metaKey
+
+    if (key === 'a' && usesCommandKey && !e.shiftKey && !e.altKey) {
+      e.preventDefault()
+      this.selectAll()
+      return
+    }
+
+    if (e.key === 'Home' && !e.altKey) {
+      e.preventDefault()
+      if (usesCommandKey) {
+        this.moveHead(0, e.shiftKey)
+      } else {
+        this.moveToLineBoundary(-1, e.shiftKey)
+      }
+      return
+    }
+
+    if (e.key === 'End' && !e.altKey) {
+      e.preventDefault()
+      if (usesCommandKey) {
+        this.moveHead(this.getValue().length, e.shiftKey)
+      } else {
+        this.moveToLineBoundary(1, e.shiftKey)
+      }
+      return
+    }
+
+    if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !e.altKey) {
+      e.preventDefault()
+      this.moveHorizontal(this.arrowDirection(e.key), e.shiftKey, usesCommandKey)
+      return
+    }
+
+    if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !command && !e.altKey) {
+      if (this.moveVertical(e.key === 'ArrowUp' ? -1 : 1, e.shiftKey)) e.preventDefault()
       return
     }
 
     // Undo: Ctrl+Z / Cmd+Z
-    if (e.key === 'z' && (e.ctrlKey || e.metaKey) && !e.shiftKey) {
+    if (key === 'z' && usesCommandKey && !e.shiftKey) {
       e.preventDefault()
       this.undo()
       return
@@ -526,150 +2398,226 @@ export class LiveEditor {
 
     // Redo: Ctrl+Y / Cmd+Y / Ctrl+Shift+Z / Cmd+Shift+Z
     if (
-      (e.key === 'y' && (e.ctrlKey || e.metaKey)) ||
-      (e.key === 'z' && (e.ctrlKey || e.metaKey) && e.shiftKey)
+      (key === 'y' && usesCommandKey) ||
+      (key === 'z' && usesCommandKey && e.shiftKey)
     ) {
       e.preventDefault()
       this.redo()
       return
     }
 
+    // Ctrl+Mayús+D: siguiente aparición; Ctrl+Mayús+L: todas.
+    if ((key === 'd' || key === 'l') && usesCommandKey && e.shiftKey && !e.altKey) {
+      e.preventDefault()
+      this.selectOccurrence(key === 'l')
+      return
+    }
+
+    // Ctrl+D: borrar la línea (o las líneas seleccionadas).
+    if (key === 'd' && usesCommandKey && !e.shiftKey && !e.altKey) {
+      e.preventDefault()
+      this.runRule(withRenumber(deleteLines))
+      return
+    }
+
+    // Alt+L: seleccionar la línea (otra vez, la siguiente).
+    if (key === 'l' && e.altKey && !usesCommandKey) {
+      e.preventDefault()
+      this.runRule(selectLine)
+      return
+    }
+
+    // Ctrl+L: tarea (texto → viñeta → casilla → marcada → viñeta).
+    if (key === 'l' && usesCommandKey && !e.shiftKey && !e.altKey) {
+      e.preventDefault()
+      this.runRule((state) => toggleCheckList(state, true))
+      return
+    }
+
+    // Ctrl+/: comentario %% %%.
+    if (e.key === '/' && usesCommandKey && !e.altKey) {
+      e.preventDefault()
+      this.runFormat('comment')
+      return
+    }
+
+    // Ctrl+\: quitar el formato.
+    if ((e.key === '\\' || e.code === 'Backslash') && usesCommandKey && !e.altKey) {
+      e.preventDefault()
+      this.runRule(clearFormatting)
+      return
+    }
+
+    // Ctrl+0…6: párrafo y encabezados.
+    if (usesCommandKey && !e.shiftKey && !e.altKey && /^Digit[0-6]$/.test(e.code)) {
+      e.preventDefault()
+      const level = Number(e.code.slice(5))
+      this.runRule((state) => setHeading(state, level))
+      return
+    }
+
+    // Ctrl+Shift+M: resaltado ==.
+    if (key === 'm' && usesCommandKey && e.shiftKey && !e.altKey) {
+      e.preventDefault()
+      this.runFormat('highlight')
+      return
+    }
+
     // Bold: Ctrl+B / Cmd+B
-    if (e.key === 'b' && (e.ctrlKey || e.metaKey) && !e.shiftKey) {
+    if (key === 'b' && usesCommandKey && !e.shiftKey) {
       e.preventDefault()
       this.toggleInline('**', '**', 'bold')
       return
     }
 
     // Italic: Ctrl+I / Cmd+I
-    if (e.key === 'i' && (e.ctrlKey || e.metaKey) && !e.shiftKey) {
+    if (key === 'i' && usesCommandKey && !e.shiftKey) {
       e.preventDefault()
       this.toggleInline('*', '*', 'italic')
       return
     }
 
     // Underline: Ctrl+U / Cmd+U
-    if (e.key === 'u' && (e.ctrlKey || e.metaKey) && !e.shiftKey) {
+    if (key === 'u' && usesCommandKey && !e.shiftKey) {
       e.preventDefault()
       this.toggleInline('<u>', '</u>', 'underline')
       return
     }
 
     // Strikethrough: Ctrl+Shift+X / Cmd+Shift+X
-    if (e.key === 'X' && (e.ctrlKey || e.metaKey) && e.shiftKey) {
+    if (key === 'x' && usesCommandKey && e.shiftKey) {
       e.preventDefault()
       this.toggleInline('~~', '~~', 'strikethrough')
       return
     }
 
     // Code inline: Ctrl+E / Cmd+E
-    if (e.key === 'e' && (e.ctrlKey || e.metaKey) && !e.shiftKey) {
+    if (key === 'e' && usesCommandKey && !e.shiftKey) {
       e.preventDefault()
       this.toggleInline('`', '`', 'code')
       return
     }
 
-    // Link: Ctrl+K / Cmd+K
-    if (e.key === 'k' && (e.ctrlKey || e.metaKey) && !e.shiftKey) {
+    // Link: Ctrl+K / Cmd+K — [selección]() con el cursor donde toca.
+    if (key === 'k' && usesCommandKey && !e.shiftKey) {
       e.preventDefault()
-      this.insertTemplate('[link text](url)')
+      this.runCommand('editor:insert-link')
       return
     }
 
     // Code block: Ctrl+Shift+K / Cmd+Shift+K
-    if (e.key === 'K' && (e.ctrlKey || e.metaKey) && e.shiftKey) {
+    if (key === 'k' && usesCommandKey && e.shiftKey) {
       e.preventDefault()
-      this.insertTemplate('```\ncode\n```')
+      this.runCommand('editor:insert-codeblock')
       return
     }
 
     // Blockquote: Ctrl+Shift+Q / Cmd+Shift+Q
-    if (e.key === 'Q' && (e.ctrlKey || e.metaKey) && e.shiftKey) {
+    if (key === 'q' && usesCommandKey && e.shiftKey) {
       e.preventDefault()
       this.toggleBlock('> ')
       return
     }
 
     // Ordered list: Ctrl+Shift+O / Cmd+Shift+O
-    if (e.key === 'O' && (e.ctrlKey || e.metaKey) && e.shiftKey) {
+    if (key === 'o' && usesCommandKey && e.shiftKey) {
       e.preventDefault()
       this.toggleBlock('1. ')
       return
     }
 
     // Unordered list: Ctrl+Shift+U / Cmd+Shift+U
-    if (e.key === 'U' && (e.ctrlKey || e.metaKey) && e.shiftKey) {
+    if (key === 'u' && usesCommandKey && e.shiftKey) {
       e.preventDefault()
       this.toggleBlock('- ')
       return
     }
 
     // Horizontal rule: Ctrl+Shift+H / Cmd+Shift+H
-    if (e.key === 'H' && (e.ctrlKey || e.metaKey) && e.shiftKey) {
+    if (key === 'h' && usesCommandKey && e.shiftKey) {
       e.preventDefault()
-      this.insertTemplate('\n---\n')
+      this.runCommand('editor:insert-horizontal-rule')
       return
     }
   }
 
   protected onMouseDown(e: MouseEvent): void {
-    if (this.viewMode !== 'hybrid') return
-    const target = e.target as Node
-    const lineEl = this.lineOf(target)
-    if (!lineEl || lineEl.classList.contains('focused')) return
-
-    const corrected = this.hybrid.correctClick(this.root, lineEl, e)
-    if (corrected) {
-      requestAnimationFrame(() => {
-        this.restoreCursor(corrected)
-      })
+    if (e.button !== 0) return
+    this.scrollMode = 'none'
+    this.history.close()
+    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+      // Alt+clic: añade (o quita) un cursor; el principal se queda donde estaba.
+      if (this.toggleCursorAt(e.clientX, e.clientY)) {
+        e.preventDefault()
+        return
+      }
+    } else {
+      this.clearCursors()
     }
+    this.pointer?.press(e)
   }
 
   protected onSelectionChange(): void {
-    const sel = window.getSelection()
-    if (!sel || sel.rangeCount === 0 || !this.root.contains(sel.anchorNode)) return
+    const selection = this.saveSelection()
+    if (!selection) return
+    this.remembered = selection
+    this.comfort?.onSelectionChange()
+    // La palabra que se escribía se revisa cuando el cursor sale de ella.
+    this.spelling?.schedule()
+    if (this.statsCallback && !isCollapsed(selection)) this.queueStats()
+    // Con el botón pulsado no se revela nada: el texto no puede moverse bajo el ratón.
+    if (this.pointer?.isDown() || !this.settings.editable) return
+    if (this.folding?.isHidden(selection.focus.line)) this.folding.revealLine(selection.focus.line)
+    this.focusLine(Math.min(selection.anchor.line, selection.focus.line))
+    if (isCollapsed(selection)) this.scroller.queue(this.scrollMode)
+    this.onFocusSettled(Math.min(selection.anchor.line, selection.focus.line), Math.max(selection.anchor.line, selection.focus.line))
+  }
 
-    const el = this.lineOf(sel.getRangeAt(0).startContainer)
-    const idx = el ? parseInt(el.dataset.line || '-1') : -1
+  /** La selección va de la línea `from` a la `to` y la primera ya enseña el Markdown. */
+  protected onFocusSettled(_from: number, _to: number): void {
+    // Override in LiveEditorPlus
+  }
 
-    // If cursor is still within the same focused block, just update focusedLine
-    if (this.focusedBlockRange && idx >= this.focusedBlockRange[0] && idx < this.focusedBlockRange[1]) {
-      this.focusedLine = idx
-      return
-    }
+  /** Pone el foco visual donde está el cursor sin esperar al evento del navegador. */
+  private syncFocus(): void {
+    const selection = this.settings.editable ? this.saveSelection() : null
+    if (selection) this.focusLine(Math.min(selection.anchor.line, selection.focus.line))
+  }
 
-    if (idx !== this.focusedLine) {
-      const oldFocused = this.focusedLine
-      // Remove .focused from ALL previously focused lines
-      this.root.querySelectorAll('.live-line.focused').forEach(l => l.classList.remove('focused'))
+  /** El bloque de varias líneas (código, tabla, desplegable) al que pertenece `line`, o `null`. */
+  private multiLineBlockAt(line: number): [number, number] | null {
+    const parsed = this.parsed[line]
+    return parsed && LiveEditor.isMultiLineBlockType(parsed.blockType) ? this.findBlockRange(this.parsed, line) : null
+  }
 
-      // Determine block range for the new line
-      let blockRange: [number, number] | null = null
-      if (idx >= 0 && this.prevParsed[idx] && LiveEditor.isMultiLineBlockType(this.prevParsed[idx].blockType)) {
-        blockRange = this.findBlockRange(this.prevParsed, idx)
-      }
+  /** Enseña el Markdown de la línea (o del bloque) con el cursor y recoge el de la anterior. */
+  private focusLine(line: number): void {
+    const oldLine = this.focusedLine
+    // La línea que se deja pudo convertirse en parte de un bloque mientras tenía el cursor.
+    const oldRange = this.focusedBlockRange ?? this.multiLineBlockAt(oldLine)
+    const range = this.multiLineBlockAt(line)
+    const elements = this.lineEls.slice(range?.[0] ?? line, range?.[1] ?? line + 1)
+    const sameBlock = oldRange && range ? oldRange[0] === range[0] && oldRange[1] === range[1] : oldRange === range && oldLine === line
+    this.focusedLine = line
+    // Dentro del mismo bloque solo cambia la línea.
+    if (sameBlock && this.focusedBlockRange !== null === (range !== null) && elements.every((el) => this.focusedEls.has(el))) return
 
-      if (blockRange) {
-        // Add .focused to all lines in the block
-        for (let i = blockRange[0]; i < blockRange[1]; i++) {
-          const lineEl = this.root.querySelector(`[data-line="${i}"]`)
-          if (lineEl) lineEl.classList.add('focused')
-        }
-      } else if (el) {
-        el.classList.add('focused')
-      }
+    this.markFocused(elements, range)
+    this.runWithMutationSyncSuppressed(() => this.onBlockFocusChange(oldRange, range))
+  }
 
-      const oldBlockRange = this.focusedBlockRange
-      this.focusedLine = idx
-      this.focusedBlockRange = blockRange
+  /** Deja `focused` solo en estas líneas. */
+  private markFocused(elements: Iterable<HTMLElement>, range: [number, number] | null): void {
+    const next = new Set(elements)
+    for (const el of this.focusedEls) if (!next.has(el)) el.classList.remove('focused')
+    for (const el of next) el.classList.add('focused')
+    this.focusedEls = next
+    this.focusedBlockRange = range
+  }
 
-      if (this.viewMode === 'hybrid') {
-        this.hybrid.onFocusChange(this.root, oldFocused, idx, blockRange ?? undefined)
-      }
-
-      this.onBlockFocusChange(oldBlockRange, blockRange)
-    }
+  /** El bloque en edición abarca ahora `range` (p. ej. creció o se juntó con el de al lado). */
+  protected focusBlock(range: [number, number]): void {
+    this.markFocused(this.lineEls.slice(range[0], range[1]), range)
   }
 
   /** Called when block focus changes — override in subclass to react */
@@ -682,33 +2630,68 @@ export class LiveEditor {
   // ---------------------------------------------------------------------------
 
   protected readLines(): void {
-    const children = this.root.childNodes
-    if (children.length === 0) { this.lines = ['']; return }
-
+    this.collectDomMutations()
+    const foreign = this.foreignLines
+    this.foreignLines = new Set()
+    if (foreign !== 'all' && this.lineEls.length === this.lines.length && this.mutationObserver) {
+      this.readChangedLines(foreign)
+      return
+    }
     const out: string[] = []
-    for (const child of children) {
+    for (const child of paintedNodes(this.root)) {
       if (child.nodeType === Node.TEXT_NODE) {
-        out.push(...(child.textContent || '').split('\n'))
+        out.push(...this.normalizeInputText(child.textContent || '').split('\n'))
+      } else if (child.nodeType === Node.COMMENT_NODE) {
+        const match = /^veloxmd-visual-line:(\d+)$/.exec((child as Comment).data)
+        if (match) out.push(this.lines[Number(match[1])] ?? '')
       } else if (child instanceof HTMLElement) {
-        out.push(child.tagName === 'BR' ? '' : this.readLineText(child))
+        if (child.contentEditable === 'false') continue
+        const text = child.tagName === 'BR' ? '' : this.readLineText(child).replace(/\r/g, '')
+        out.push(...this.normalizeInputText(text).split('\n'))
       }
     }
     if (out.length === 0) out.push('')
-    this.lines = out
+    this.lines = out.map((text, i) => this.plainSpaces(text, i))
+  }
+
+  /** Relee solo las líneas que tocó el navegador. */
+  private readChangedLines(changed: ReadonlySet<number>): void {
+    if (changed.size === 0) return
+    const next: string[] = []
+    let from = 0
+    for (const line of [...changed].sort((a, b) => a - b)) {
+      if (line >= this.lineEls.length) continue
+      for (; from < line; from++) next.push(this.lines[from])
+      const text = this.normalizeInputText(this.readLineText(this.lineEls[line]).replace(/\r/g, ''))
+      next.push(...text.split('\n').map((part) => this.plainSpaces(part, line)))
+      from = line + 1
+    }
+    for (; from < this.lines.length; from++) next.push(this.lines[from])
+    this.lines = next
+  }
+
+  /**
+   * Espacios duros que metió el navegador al teclear: en el Markdown son
+   * espacios normales. Los que ya traía el archivo se respetan.
+   */
+  private plainSpaces(text: string, line: number): string {
+    return text.includes('\u00a0') && !(this.lines[line] ?? '').includes('\u00a0') ? normalizeTypedText(text) : text
   }
 
   /** Read text content of a line element, excluding non-editable decorations */
   private readLineText(el: HTMLElement): string {
-    let text = ''
-    for (const node of el.childNodes) {
-      if (node.nodeType === Node.TEXT_NODE) {
-        text += node.textContent || ''
-      } else if (node instanceof HTMLElement) {
-        if (node.contentEditable === 'false') continue
-        text += node.textContent || ''
-      }
+    if (el.classList.contains('veloxmd-visual-source-hidden')) {
+      const line = Number(el.dataset.line)
+      if (Number.isInteger(line) && line >= 0) return this.lines[line] ?? ''
     }
-    return text
+
+    if (
+      el.childNodes.length === 1
+      && el.firstChild instanceof HTMLElement
+      && el.firstChild.tagName === 'BR'
+    ) return ''
+
+    return modelText(el)
   }
 
   // ---------------------------------------------------------------------------
@@ -716,40 +2699,52 @@ export class LiveEditor {
   // ---------------------------------------------------------------------------
 
   protected saveCursor(): { line: number; offset: number } | null {
-    const sel = window.getSelection()
-    if (!sel || sel.rangeCount === 0) return null
-    const range = sel.getRangeAt(0)
-
-    // Find the direct child of root that contains the cursor
-    let node: Node | null = range.startContainer
-    while (node && node.parentNode !== this.root) {
-      node = node.parentNode
-    }
-    if (!node) return null
-
-    // Use child index as line number — data-line can be stale (cloned by browser on Enter)
-    let idx = 0
-    let sibling: ChildNode | null = this.root.firstChild
-    while (sibling && sibling !== node) { sibling = sibling.nextSibling; idx++ }
-    if (!sibling) return null
-
-    return { line: idx, offset: getFlatOffset(node, range.startContainer, range.startOffset) }
+    const selection = this.getTextSelection()
+    return selection ? selection.start : null
   }
 
   protected restoreCursor(c: { line: number; offset: number }): void {
-    const el = this.root.querySelector(`[data-line="${c.line}"]`)
-    if (!el) return
-    const pos = setFlatOffset(el, c.offset)
-    if (!pos) return
-    const sel = window.getSelection()
-    if (!sel) return
+    this.restoreSelection({ anchor: c, focus: c })
+  }
+
+  /** El rectángulo del cursor en `flat`, o `null` si no se puede medir. */
+  private rectAt(flat: number): DOMRect | null {
+    const at = this._flatToLineOffset(flat)
+    const dom = at ? this.positionToDom(at) : null
+    if (!dom) return null
+    const range = docOf(this.root).createRange()
+    range.setStart(dom.node, dom.offset)
+    range.collapse(true)
+    return range.getClientRects?.()[0] ?? null
+  }
+
+  /** Dónde está el cursor en pantalla: su rectángulo o, en una línea vacía, el de la línea. */
+  private caretTarget(): (CaretTarget & { rect: DOMRect }) | null {
+    const selection = selectionOf(this.root)
+    const node = selection?.focusNode
+    if (!selection || !node || !this.root.contains(node)) return this.rememberedTarget()
+    const line = this.lineOf(node)
+    if (!line) return null
+    let rect: DOMRect | null = null
     try {
-      const range = document.createRange()
-      range.setStart(pos.node, pos.offset)
+      const range = docOf(this.root).createRange()
+      range.setStart(node, selection.focusOffset)
       range.collapse(true)
-      sel.removeAllRanges()
-      sel.addRange(range)
-    } catch { /* best-effort */ }
+      const rects = range.getClientRects?.()
+      // En el doblez de un párrafo hay dos: el del final de una fila y el del principio de la otra.
+      rect = rects?.[rects.length - 1] ?? null
+    } catch { /* posición no válida */ }
+    if (!rect || rect.height === 0) rect = line.getBoundingClientRect()
+    return { line, rect, box: { top: rect.top, bottom: rect.bottom } }
+  }
+
+  /** Con el foco en otro sitio (el panel de buscar), el cursor está donde se dejó. */
+  private rememberedTarget(): (CaretTarget & { rect: DOMRect }) | null {
+    const at = this.remembered?.focus
+    const line = at && lineElement(this.root, at.line)
+    const flat = at ? this._lineOffsetToFlat(at.line, at.offset) : null
+    const rect = flat === null ? null : this.coordsAt(flat)
+    return line && rect ? { line, rect, box: { top: rect.top, bottom: rect.bottom } } : null
   }
 
   protected lineOf(node: Node): HTMLElement | null {
@@ -770,16 +2765,19 @@ export class LiveEditor {
     domOffset: number
   ): { line: number; offset: number } | null {
     if (!this.root.contains(node)) return null
-    let lineNode: Node | null = node
-    while (lineNode && lineNode.parentNode !== this.root) lineNode = lineNode.parentNode
-    if (!lineNode) return null
 
-    let lineIdx = 0
-    let sibling: ChildNode | null = this.root.firstChild
-    while (sibling && sibling !== lineNode) { sibling = sibling.nextSibling; lineIdx++ }
-    if (!sibling) return null
+    if (node === this.root || isChunk(node)) {
+      // Entre líneas: el principio de la primera que venga detrás.
+      const next = lineFrom(this.root, node, domOffset)
+      if (next >= 0) return { line: Math.min(next, this.lines.length - 1), offset: 0 }
+      const last = this.lines.length - 1
+      return { line: last, offset: this.lines[last]?.length ?? 0 }
+    }
 
-    return { line: lineIdx, offset: getFlatOffset(lineNode, node, domOffset) }
+    const line = lineIndexOf(this.root, node)
+    const el = line >= 0 ? this.lineOf(node) : null
+    if (line < 0) return null
+    return { line, offset: el ? getFlatOffset(el, node, domOffset) : 0 }
   }
 
   protected _lineOffsetToFlat(line: number, offset: number): number | null {
@@ -803,38 +2801,48 @@ export class LiveEditor {
     return { line: lastLine, offset: this.lines[lastLine].length }
   }
 
-  protected _restoreCursorRange(
-    startPos: { line: number; offset: number },
-    endPos: { line: number; offset: number }
-  ): void {
-    const startEl = this.root.querySelector(`[data-line="${startPos.line}"]`)
-    const endEl = this.root.querySelector(`[data-line="${endPos.line}"]`)
-    if (!startEl || !endEl) return
-
-    const startDom = setFlatOffset(startEl, startPos.offset)
-    const endDom = setFlatOffset(endEl, endPos.offset)
-    if (!startDom || !endDom) return
-
-    const sel = window.getSelection()
-    if (!sel) return
-    try {
-      const range = document.createRange()
-      range.setStart(startDom.node, startDom.offset)
-      range.setEnd(endDom.node, endDom.offset)
-      sel.removeAllRanges()
-      sel.addRange(range)
-    } catch { /* best-effort */ }
+  protected _restoreCursorRange(startPos: TextPosition, endPos: TextPosition): void {
+    this.restoreSelection({ anchor: startPos, focus: endPos })
   }
 
   // ---------------------------------------------------------------------------
   // Incremental render
   // ---------------------------------------------------------------------------
 
-  protected onIncrementalRender(_startIdx: number, _endIdx: number): void {
-    // Override in LiveEditorPlus to handle details blocks for the affected range
+  /** Repinta lo que cambió; si no se puede por partes, todo. */
+  private render(): void {
+    let done = false
+    this.runWithMutationSyncSuppressed(() => { done = this.renderIncremental() })
+    if (!done) this.renderAll()
   }
 
-  private isLineFocused(i: number): boolean {
+  /**
+   * Las líneas `[start, end)` se van a sustituir: suelta lo que haya montado en
+   * ellas. `false` si así no se puede y hay que repintar todo.
+   */
+  protected beforeIncrementalRender(_start: number, _end: number): boolean {
+    return true
+  }
+
+  /** Se va a repintar todo: suelta lo que haya montado sobre las líneas. */
+  protected beforeFullRender(): void {
+    // Override in LiveEditorPlus
+  }
+
+  /** Todas las líneas son nuevas. */
+  protected onFullRender(): void {
+    // Override in LiveEditorPlus
+  }
+
+  /**
+   * Las líneas `[start, end)` son nuevas y las siguientes se movieron `shift`
+   * posiciones.
+   */
+  protected onIncrementalRender(_start: number, _end: number, _shift: number): void {
+    // Override in LiveEditorPlus
+  }
+
+  protected isLineFocused(i: number): boolean {
     if (this.focusedBlockRange) {
       return i >= this.focusedBlockRange[0] && i < this.focusedBlockRange[1]
     }
@@ -842,24 +2850,22 @@ export class LiveEditor {
   }
 
   private static isMultiLineBlockType(bt: string): boolean {
+    if (isTableBlockType(bt)) return true
     switch (bt) {
       case 'code-block-open':
       case 'code-block-line':
       case 'code-block-close':
-      case 'table-header':
-      case 'table-separator':
-      case 'table-row':
       case 'details-open':
       case 'details-summary':
       case 'details-close':
+      case 'frontmatter-open':
+      case 'frontmatter-line':
+      case 'frontmatter-close':
+      case 'html-block':
         return true
       default:
         return false
     }
-  }
-
-  private static isTableType(bt: string): boolean {
-    return bt === 'table-header' || bt === 'table-separator' || bt === 'table-row'
   }
 
   private findBlockRange(parsed: LiveLine[], lineIdx: number): [number, number] {
@@ -877,109 +2883,148 @@ export class LiveEditor {
       return [start, end + 1]
     }
 
-    if (bt === 'table-header' || bt === 'table-separator' || bt === 'table-row') {
+    if (bt === 'html-block' || bt.startsWith('frontmatter-')) {
+      const family = bt === 'html-block' ? bt : 'frontmatter-'
       let start = lineIdx
-      while (start > 0 && LiveEditor.isTableType(parsed[start - 1].blockType)) start--
-      let end = lineIdx
-      while (end < parsed.length - 1 && LiveEditor.isTableType(parsed[end + 1].blockType)) end++
-      return [start, end + 1]
+      while (start > 0 && parsed[start - 1].blockType.startsWith(family)) start--
+      let end = lineIdx + 1
+      while (end < parsed.length && parsed[end].blockType.startsWith(family)) end++
+      return [start, end]
     }
 
-    if (bt === 'details-open' || bt === 'details-summary' || bt === 'details-close') {
-      let start = lineIdx
-      while (start > 0 && parsed[start].blockType !== 'details-open') start--
-      let end = lineIdx
-      while (end < parsed.length - 1 && parsed[end].blockType !== 'details-close') end++
-      return [start, end + 1]
-    }
+    const tableRange = findTableBlockRange(parsed, lineIdx)
+    if (tableRange) return tableRange
+
+    if (bt === 'details-open' || bt === 'details-summary' || bt === 'details-close') return detailsRange(parsed, lineIdx)
 
     return [lineIdx, lineIdx + 1]
+  }
+
+  /** Amplía `[start, end)` hasta abarcar enteros los bloques que toca. */
+  private wholeBlocks(parsed: LiveLine[], start: number, end: number): [number, number] {
+    let from = start
+    let to = end
+    for (let i = start; i < end; i++) {
+      const range = this.findBlockRange(parsed, i)
+      from = Math.min(from, range[0])
+      to = Math.max(to, range[1])
+      i = Math.max(i, range[1] - 1)
+    }
+    return [from, Math.min(to, parsed.length)]
   }
 
   private renderIncremental(): boolean {
     const oldLines = this.prevLines
     const newLines = this.lines
-    const oldLen = oldLines.length
-    const newLen = newLines.length
+    const oldParsed = this.parsed
+    if (oldParsed.length !== oldLines.length || this.lineEls.length !== oldLines.length) return false
+    if (chunksOutdated(this.root, newLines.length)) return false
+    const diff = lineDiff(oldLines, newLines)
+    if (!diff) return true
 
-    // Line count changed — browser modified DOM structure (Enter/Delete),
-    // DOM child indices and old line indices are out of sync, fallback
-    if (oldLen !== newLen) return false
+    const shift = newLines.length - oldLines.length
+    const parsed = this.parseDocument(newLines)
+    let start = diff.at
+    let end = diff.at + diff.inserted.length
 
-    // Find first differing line
-    let topDiff = 0
-    while (topDiff < oldLen && oldLines[topDiff] === newLines[topDiff]) topDiff++
+    // Un cambio puede afectar a lo de fuera (abrir un bloque de código, subrayar un título…).
+    for (let i = 0; i < start; i++) if (!sameBlock(parsed[i], oldParsed[i])) { start = i; break }
+    for (let i = newLines.length - 1; i >= end; i--) if (!sameBlock(parsed[i], oldParsed[i - shift])) { end = i + 1; break }
 
-    if (topDiff === oldLen) return true
-
-    // Find last differing line
-    let botDiff = oldLen - 1
-    while (botDiff > topDiff && oldLines[botDiff] === newLines[botDiff]) botDiff--
-
-    // Parse full document for correct block context
-    const newParsed = this.parseDocument(newLines)
-
-    const oldParsed = this.prevParsed
-    if (oldParsed.length !== oldLen) return false
-
-    // Verify block types unchanged outside the diff range
-    for (let i = 0; i < topDiff; i++) {
-      if (newParsed[i].blockType !== oldParsed[i].blockType) return false
-    }
-    for (let i = botDiff + 1; i < oldLen; i++) {
-      if (newParsed[i].blockType !== oldParsed[i].blockType) return false
+    // Los bloques se repintan enteros, tanto los de antes como los de ahora.
+    for (;;) {
+      const now = this.wholeBlocks(parsed, start, end)
+      const before = this.wholeBlocks(oldParsed, now[0], Math.max(now[0], now[1] - shift))
+      const next: [number, number] = [before[0], Math.max(now[1], before[1] + shift)]
+      const settled = next[0] === start && next[1] === end
+      start = next[0]
+      end = next[1]
+      if (settled) break
     }
 
-    // Expand changed range to full block boundaries
-    let blockStart = topDiff
-    let blockEnd = botDiff + 1
-    for (let i = topDiff; i <= botDiff; i++) {
-      const [bs, be] = this.findBlockRange(newParsed, i)
-      if (bs < blockStart) blockStart = bs
-      if (be > blockEnd) blockEnd = be
-    }
-    for (let i = topDiff; i <= botDiff; i++) {
-      if (i < oldParsed.length) {
-        const [bs, be] = this.findBlockRange(oldParsed, i)
-        if (bs < blockStart) blockStart = bs
-        if (be > blockEnd) blockEnd = be
-      }
-    }
+    const oldEnd = end - shift
+    const removed = this.lineEls.slice(start, oldEnd)
+    if (!this.beforeIncrementalRender(start, oldEnd)) return false
+    if (removed.some((el) => !isPainted(this.root, el))) return false
+    const following = this.lineEls[oldEnd]
+    if (following && !isPainted(this.root, following)) return false
+    // En una nota agrupada, un pegado enorme se reparte en trozos nuevos.
+    if (isChunk(this.root.firstChild) && end - start > chunking.lines * 3) return false
 
-    blockStart = Math.max(0, blockStart)
-    blockEnd = Math.min(newParsed.length, blockEnd)
-
-    // Build new DOM nodes for the block range
     this.rendering = true
-    const frag = document.createDocumentFragment()
-    for (let i = blockStart; i < blockEnd; i++) {
-      const el = this.renderLine(newParsed[i], i)
-      if (this.isLineFocused(i)) el.classList.add('focused')
-      frag.appendChild(el)
-    }
-
-    // Remove old DOM children in the range and insert new ones
-    const children = this.root.childNodes
-    const swapCount = blockEnd - blockStart
-    for (let r = 0; r < swapCount; r++) {
-      if (blockStart < children.length) {
-        this.root.removeChild(children[blockStart])
+    this.shiftFocus(parsed, start, oldEnd, shift)
+    const fragment = document.createDocumentFragment()
+    const created: HTMLElement[] = []
+    for (let i = start; i < end; i++) {
+      const el = this.renderLine(parsed[i], i)
+      if (this.isLineFocused(i)) {
+        el.classList.add('focused')
+        this.focusedEls.add(el)
       }
-    }
-    const refNode = children[blockStart] || null
-    this.root.insertBefore(frag, refNode)
-
-    if (this.viewMode === 'hybrid') {
-      this.hybrid.annotateBlockWidths(this.root, blockStart, blockEnd)
+      created.push(el)
+      fragment.appendChild(el)
     }
 
-    this.prevLines = [...newLines]
-    this.prevParsed = newParsed
+    // Lo dibujado encima de un bloque (una tabla) va justo delante de él.
+    const overlayOf = (el: Element | null | undefined) => {
+      const previous = el?.previousElementSibling
+      return previous instanceof HTMLElement && previous.dataset.line === undefined ? previous : null
+    }
+    const anchor = overlayOf(following) ?? following ?? null
+    const container = (removed[0] ?? following ?? this.lineEls[start - 1])?.parentNode ?? this.root
+    const containers = new Set(removed.map((el) => el.parentNode))
+    for (const el of removed) {
+      overlayOf(el)?.remove()
+      el.remove()
+      this.focusedEls.delete(el)
+    }
+    container.insertBefore(fragment, anchor?.parentNode === container ? anchor : null)
+    for (const chunk of containers) if (isChunk(chunk) && !chunk.hasChildNodes()) chunk.remove()
 
-    this.onIncrementalRender(blockStart, blockEnd)
+    this.lineEls.splice(start, oldEnd - start, ...created)
+    if (shift !== 0) for (let i = end; i < this.lineEls.length; i++) this.lineEls[i].dataset.line = String(i)
+    registerLineElements(this.root, this.lineEls)
 
+    this.prevLines = newLines
+    this.parsed = parsed
+    this.onIncrementalRender(start, end, shift)
     this.rendering = false
+    this.afterRender(oldLines, [start, end])
     return true
+  }
+
+  /** Tras cambiar el nº de líneas, el foco sigue en la línea o el bloque en que estaba. */
+  private shiftFocus(parsed: LiveLine[], start: number, oldEnd: number, shift: number): void {
+    const range = this.focusedBlockRange
+    if (this.focusedLine >= oldEnd) this.focusedLine += shift
+    if (!range || range[1] <= start) return
+    if (range[0] >= oldEnd) {
+      this.focusedBlockRange = [range[0] + shift, range[1] + shift]
+      return
+    }
+    const line = Math.min(parsed.length - 1, Math.max(range[0], this.focusedLine))
+    if (LiveEditor.isMultiLineBlockType(parsed[line].blockType)) {
+      this.focusedBlockRange = this.findBlockRange(parsed, line)
+      return
+    }
+    // El bloque dejó de serlo: que `focusLine` lo vuelva a mirar.
+    this.focusedBlockRange = null
+    this.focusedLine = -1
+  }
+
+  private afterRender(previousLines: string[], changed?: [number, number]): void {
+    this.folding?.afterRender(previousLines)
+    this.comfort?.afterRender(changed)
+    this.search?.refresh()
+    this.spelling?.schedule()
+    this.paintCursors()
+  }
+
+  /** El DOM ya enseña el texto nuevo (lo escribió una tabla en su celda): solo se pone al día la cuenta. */
+  private adoptPaintedLines(): void {
+    this.prevLines = this.lines
+    this.parsed = this.parseDocument(this.lines)
+    this.spelling?.schedule()
   }
 
   // ---------------------------------------------------------------------------
@@ -987,25 +3032,151 @@ export class LiveEditor {
   // ---------------------------------------------------------------------------
 
   protected renderAll(): void {
+    this.runWithMutationSyncSuppressed(() => this.paintAll())
+    this.foreignLines = new Set()
+  }
+
+  private paintAll(): void {
+    const previousLines = this.prevLines
     this.rendering = true
+    this.beforeFullRender()
     const parsed = this.parseDocument(this.lines)
-    const frag = document.createDocumentFragment()
+    this.lineEls = []
+    this.focusedEls.clear()
 
     for (let i = 0; i < parsed.length; i++) {
       const el = this.renderLine(parsed[i], i)
-      if (this.isLineFocused(i)) el.classList.add('focused')
-      frag.appendChild(el)
+      if (this.isLineFocused(i)) {
+        el.classList.add('focused')
+        this.focusedEls.add(el)
+      }
+      this.lineEls.push(el)
     }
 
     this.root.innerHTML = ''
-    this.root.appendChild(frag)
-    if (this.viewMode === 'hybrid') {
-      this.hybrid.annotateWidths(this.root)
-    }
+    if (needsChunks(parsed.length)) this.root.appendChild(groupInChunks(this.lineEls, (i) => parsed[i].blockType === 'empty'))
+    else this.root.append(...this.lineEls)
+    registerLineElements(this.root, this.lineEls)
 
-    this.prevLines = [...this.lines]
-    this.prevParsed = parsed
+    this.prevLines = this.lines
+    this.parsed = parsed
+    this.onFullRender()
 
     this.rendering = false
+    this.afterRender(previousLines)
   }
+}
+
+// -----------------------------------------------------------------------------
+// Utilidades
+// -----------------------------------------------------------------------------
+
+/** Línea y columna de un offset plano (recortado al texto). */
+function positionIn(lines: string[], flat: number): TextPosition {
+  let remaining = Math.max(0, flat)
+  for (let line = 0; line < lines.length; line++) {
+    if (remaining <= lines[line].length) return { line, offset: remaining }
+    remaining -= lines[line].length + 1
+  }
+  const last = Math.max(0, lines.length - 1)
+  return { line: last, offset: lines[last]?.length ?? 0 }
+}
+
+/** El Markdown que representa un trozo del DOM: los adornos no cuentan, salvo los que sustituyen texto. */
+function modelText(container: Node): string {
+  let text = ''
+  for (const node of container.childNodes) {
+    if (node.nodeType === Node.TEXT_NODE) text += node.textContent || ''
+    else if (!(node instanceof HTMLElement)) continue
+    else if (node.contentEditable === 'false') text += node.dataset.raw ?? ''
+    else text += node.tagName === 'BR' ? '\n' : modelText(node)
+  }
+  return text
+}
+
+function caretAt(at: TextPosition): SelectionSnapshot {
+  return { anchor: at, focus: at }
+}
+
+/** Primera línea detrás de las propiedades (`---` … `---`), o la primera de todas. */
+function bodyLine(lines: readonly string[]): number {
+  if (!/^---[ \t]*$/.test(lines[0])) return 0
+  const close = lines.findIndex((line, i) => i > 0 && /^(---|\.\.\.)[ \t]*$/.test(line))
+  return close < 0 ? 0 : Math.min(close + 1, lines.length - 1)
+}
+
+/** Dónde queda una selección cuando el texto cambia por fuera de ella. */
+function mapSelection(before: readonly string[], after: readonly string[], selection: SelectionSnapshot): SelectionSnapshot {
+  const diff = lineDiff(before, after)
+  if (!diff) return selection
+  const move = (at: TextPosition): TextPosition => {
+    if (at.line < diff.at) return at
+    const inside = at.line - diff.at
+    if (inside === 0 && diff.removed.length === 1 && diff.inserted.length === 1) return { line: at.line, offset: mapOffset(diff.removed[0], diff.inserted[0], at.offset) }
+    const line = inside >= diff.removed.length
+      ? at.line - diff.removed.length + diff.inserted.length
+      : Math.min(diff.at + Math.min(inside, Math.max(0, diff.inserted.length - 1)), after.length - 1)
+    return { line, offset: Math.min(at.offset, after[line].length) }
+  }
+  return { anchor: move(selection.anchor), focus: move(selection.focus) }
+}
+
+/** Dónde queda la letra `offset` de una línea que cambió por dentro. */
+function mapOffset(before: string, after: string, offset: number): number {
+  const shortest = Math.min(before.length, after.length)
+  let start = 0
+  while (start < shortest && before[start] === after[start]) start++
+  if (offset <= start) return offset
+  let end = 0
+  while (end < shortest - start && before[before.length - 1 - end] === after[after.length - 1 - end]) end++
+  return offset >= before.length - end ? offset + after.length - before.length : Math.min(offset, after.length - end)
+}
+
+const SETTING_KEYS = Object.keys(DEFAULT_SETTINGS) as Array<keyof EditorSettings>
+
+/** Solo los ajustes que vienen en `options` con algún valor. */
+function pickSettings(options: Partial<EditorSettings> | undefined): Partial<EditorSettings> {
+  return Object.fromEntries(SETTING_KEYS.filter((key) => options?.[key] !== undefined).map((key) => [key, options![key]]))
+}
+
+function isCollapsed(selection: SelectionSnapshot): boolean {
+  return selection.anchor.line === selection.focus.line && selection.anchor.offset === selection.focus.offset
+}
+
+/** ¿El mismo texto se pinta igual? (depende de lo que haya alrededor). */
+function sameBlock(a: LiveLine, b: LiveLine): boolean {
+  return a.blockType === b.blockType && a.blockLevel === b.blockLevel && a.lang === b.lang && a.indent === b.indent
+    && a.inner?.blockType === b.inner?.blockType && a.inner?.blockLevel === b.inner?.blockLevel
+    && a.callout?.type === b.callout?.type && a.callout?.role === b.callout?.role && a.callout?.fold === b.callout?.fold
+    && a.callout?.untitled === b.callout?.untitled && sameSegments(a.segments, b.segments)
+}
+
+function sameSegments(a: readonly LiveSegment[], b: readonly LiveSegment[]): boolean {
+  if (a === b) return true
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i]
+    const y = b[i]
+    if (x === y) continue
+    if (x.kind !== y.kind || x.text !== y.text || x.color !== y.color || x.token !== y.token) return false
+    if (x.marks !== y.marks && x.marks?.join() !== y.marks?.join()) return false
+    if (x.reference !== y.reference && (x.reference?.target !== y.reference?.target || x.reference?.label !== y.reference?.label)) return false
+  }
+  return true
+}
+
+/**
+ * AltGr (o Ctrl+Alt en Windows) más una tecla que da un signo: es escribir.
+ * Las letras y los números sin AltGr sí pueden ser atajos.
+ */
+function isTypedCharacter(e: KeyboardEvent): boolean {
+  if (e.key.length !== 1) return false
+  if (e.getModifierState?.('AltGraph')) return true
+  return e.ctrlKey && e.altKey && !e.shiftKey && !e.metaKey && !/^[a-z0-9]$/i.test(e.key)
+}
+
+/** Con Ctrl, una palabra; con Ctrl+Mayús (o Cmd), hasta el borde de la línea. */
+function deleteUnitOf(e: KeyboardEvent): DeleteUnit {
+  if (e.metaKey || (e.ctrlKey && e.shiftKey)) return 'line'
+  return e.ctrlKey ? 'word' : 'character'
 }

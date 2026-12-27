@@ -5,6 +5,7 @@ A Markdown editor that renders **in place, as you type**. No split view: the lin
 - Vanilla TypeScript, **zero dependencies**. Works with any framework, or none.
 - Your text is never rewritten: what you get from `getValue()` is exactly what was typed.
 - Tables, folding, multiple cursors, search, `[[wikilinks]]`, callouts, properties, images, right-to-left text.
+- Save a note and its pictures as **one PNG** that opens as Markdown again.
 - Fast: about 5 ms per key in a normal note, and still usable at 1 MB.
 
 [Demo](https://veloxmd.vercel.app) · [Changelog](CHANGELOG.md)
@@ -112,7 +113,7 @@ const editor = new LiveEditorPlus(element, {
     tags: async (query) => findTags(query),
   },
 
-  // Pasted or dropped files: store them and return their path.
+  // Pasted or dropped files: store them and return their path, or return { embed: file } to keep them inside the note.
   saveAttachment: async (file) => upload(file),
 })
 
@@ -123,6 +124,44 @@ editor.setLinkHandlers({
 ```
 
 If something your hooks draw changes outside the note, call `editor.refreshViews()`.
+
+### HTML blocks
+
+With `hooks.htmlPages`, a ```` ```html ```` block is drawn as a page, with its CSS and JavaScript:
+
+```ts
+new LiveViewer(element, {
+  hooks: {
+    htmlPages: {
+      askLink: async (url) => (confirm(`Open ${url}?`) ? 'open' : 'ignore'), // or 'block'
+      openLink: (url) => window.open(url, '_blank', 'noopener'),
+    },
+  },
+})
+```
+
+Pages only run while reading; in the editor, the block is a card with its title and code. Each page is isolated in a sandboxed frame: no internet, and no access to the note or your app. One way out can only be closed by your own page, so add this to it:
+
+```html
+<meta http-equiv="Content-Security-Policy" content="frame-src 'none'">
+```
+
+### A note in a PNG
+
+```ts
+import { pagePicture, readNotePng, writeNotePng } from 'veloxmd'
+
+const { sheet } = await writeNotePng(markdown, {
+  load: async (path) => fetchImage(path), // images linked as files
+  drawPage: pagePicture,                  // HTML blocks get their picture too
+})
+download(new Blob([sheet.png], { type: 'image/png' }))
+
+const note = await readNotePng(new Uint8Array(await file.arrayBuffer()))
+if (note) editor.open(note.text)
+```
+
+Anyone sees a normal picture; VeloxMD finds the note inside. Images keep every pixel unless you pass `quality` or `maxSide`. Apps that recompress pictures (most chats, when sent as a photo) drop the text: send it as a file.
 
 ### Several documents, one editor
 
@@ -173,7 +212,7 @@ npm run build
 
 `src/` and `test/` are synced from the app where VeloxMD is developed, so accepted pull requests are applied there first and come back with the next release.
 
-To release, push a tag that matches the version in `package.json` (`v0.2.0`). GitHub Actions tests it and publishes it to npm.
+To release, push a tag that matches the version in `package.json` (`v0.3.0`). GitHub Actions tests it and publishes it to npm.
 
 ## License
 

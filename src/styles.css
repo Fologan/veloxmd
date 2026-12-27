@@ -8,6 +8,7 @@
 @import './features/search/styles.css';
 @import './features/comfort/styles.css';
 @import './features/images/styles.css';
+@import './features/html/styles.css';
 @import './features/context-menu/styles.css';
 @import './features/links/styles.css';
 @import './features/completion/styles.css';

@@ -76,6 +76,7 @@ export class Toolbar {
   private overflowMenu: HTMLElement
   private ro: ResizeObserver
   private offOutside: () => void
+  private offEscape: () => void
 
   constructor(private editor: any, wrapper: HTMLElement, private readonly labels: ToolbarLabels = DEFAULT_TOOLBAR_LABELS) {
     // Build toolbar HTML in one shot
@@ -126,6 +127,11 @@ export class Toolbar {
     this.offOutside = listenOutside(editor.root, 'document', 'mousedown', (e) => {
       if (!bar.contains(e.target as Node)) this.closeAll()
     }, true)
+    this.offEscape = listenOutside<KeyboardEvent>(editor.root, 'document', 'keydown', (e) => {
+      if (e.key !== 'Escape' || !bar.querySelector('.veloxmd-toolbar-dropdown.open')) return
+      e.preventDefault()
+      this.closeAll()
+    }, true)
 
     // Responsive overflow
     this.ro = new ResizeObserver(() => this.updateOverflow())
@@ -136,6 +142,7 @@ export class Toolbar {
   destroy(): void {
     this.ro.disconnect()
     this.offOutside()
+    this.offEscape()
     this.bar.remove()
   }
 
@@ -147,7 +154,7 @@ export class Toolbar {
 
   private onMouseDown = (e: MouseEvent) => {
     const btn = (e.target as Element).closest('[data-action]') as HTMLElement | null
-    if (!btn) return
+    if (!btn || e.button !== 0) return
     e.preventDefault()
 
     const action = btn.dataset.action!

@@ -56,6 +56,13 @@ describe('texto y modo iniciales', () => {
     expect(onChange).not.toHaveBeenCalled()
   })
 
+  it('con los dos, la nota se dibuja una sola vez', () => {
+    const renderLine = vi.spyOn(LiveEditorPlus.prototype as unknown as { renderLine(line: unknown, index: number): HTMLElement }, 'renderLine')
+    create({ value: 'uno\ndos\ntres' })
+    expect(renderLine.mock.calls.filter(([, index]) => index === 2)).toHaveLength(1)
+    renderLine.mockRestore()
+  })
+
   it('también en el editor básico', () => {
     const container = document.createElement('div')
     document.body.appendChild(container)

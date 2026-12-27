@@ -8,9 +8,12 @@
 // =============================================================================
 
 import type { LiveLine, LiveReferenceMeta, LiveSegment } from './types.js'
+import { modelText, setOrnamentText } from './cursor.js'
 import { calloutBase, calloutTitle } from './features/callouts/model.js'
 import { languageName } from './features/code/index.js'
+import { formatBytes, isDataUrl, payloadInfo, payloadName, payloadRanges } from './features/images/embedded.js'
 import { isImagePath } from './features/images/size.js'
+import { targetStamp } from './reference-definitions.js'
 import { tableLineClass, tableSourceLine } from './features/tables/line.js'
 import { createBareSegmentNode, createLineElement, wrapMarks } from './render.js'
 import { DEFAULT_RENDER_LABELS, type RenderHooks, type RenderLabels } from './render-hooks.js'
@@ -90,7 +93,8 @@ function createCitationNode(rawText: string, mode: CitationRenderMode = 'badge',
 }
 
 function createBareNode(seg: LiveSegment, options: RenderPlusOptions): Node {
-  if (seg.reference) return createBareSegmentNode(seg)
+  // La etiqueta de `![alt][etiqueta]` sabe a qué imagen apunta, pero se pinta como etiqueta.
+  if (seg.reference && seg.kind !== 'ref-link-label') return createBareSegmentNode(seg)
   if (seg.kind === 'citation') return createCitationNode(seg.text, options.citationMode, options.labels)
 
   const className = SPAN_CLASS[seg.kind]
@@ -137,6 +141,41 @@ function createBareNode(seg: LiveSegment, options: RenderPlusOptions): Node {
 
 export function createSegmentNodePlus(seg: LiveSegment, options: RenderPlusOptions = {}): Node {
   return wrapMarks(createBareNode(seg, options), seg)
+}
+
+/**
+ * Los datos de un archivo metido en la nota (`data:image/png;base64,…`): en vez
+ * de megas de letras, una pastilla que dice qué es y cuánto pesa. Ocupa en el
+ * texto lo que sus datos, que no van en el DOM.
+ */
+function createPayloadChip(payload: string, options: RenderPlusOptions): HTMLElement {
+  const labels = options.labels ?? DEFAULT_RENDER_LABELS
+  const { mime, bytes } = payloadInfo(payload)
+  const type = payloadName(mime)
+  const size = formatBytes(bytes, labels.numberLocale)
+  const chip = document.createElement('span')
+  chip.className = 'live-embedded-data'
+  chip.contentEditable = 'false'
+  chip.dataset.embedded = mime
+  chip.title = labels.embeddedData.replace('{type}', type).replace('{size}', size)
+  chip.textContent = `${type} · ${size}`
+  setOrnamentText(chip, payload)
+  return chip
+}
+
+/** Los nodos de un segmento: uno, salvo que lleve datos incrustados, que van plegados. */
+function segmentNodes(segment: LiveSegment, options: RenderPlusOptions): Node[] {
+  const payloads = payloadRanges(segment.text)
+  if (!payloads.length) return [createSegmentNodePlus(segment, options)]
+  const nodes: Node[] = []
+  let at = 0
+  for (const { from, to } of payloads) {
+    if (from > at) nodes.push(createSegmentNodePlus({ ...segment, text: segment.text.slice(at, from) }, options))
+    nodes.push(createPayloadChip(segment.text.slice(from, to), options))
+    at = to
+  }
+  if (at < segment.text.length) nodes.push(createSegmentNodePlus({ ...segment, text: segment.text.slice(at) }, options))
+  return nodes
 }
 
 // -----------------------------------------------------------------------------
@@ -199,7 +238,7 @@ function createImageView(reference: LiveReferenceMeta, options: RenderPlusOption
   const wikilink = reference.syntax === 'wikilink-embed'
   // Sin quien diga dónde está, de una imagen de la bóveda solo se sabe el nombre.
   if (wikilink && !options.hooks?.imageUrl) return null
-  const key = `image\n${reference.target}\n${reference.label ?? ''}`
+  const key = `image\n${targetStamp(reference.target)}\n${reference.label ?? ''}`
   return createView(key, 'live-image-preview-wrap', options, (view) => {
     const img = document.createElement('img')
     img.className = 'live-image-preview'
@@ -220,7 +259,8 @@ function createImageView(reference: LiveReferenceMeta, options: RenderPlusOption
     }
     img.onerror = missing
     const show = (url: string | null) => { if (url) img.src = url; else missing() }
-    const url = options.hooks?.imageUrl ? options.hooks.imageUrl(source.target) : source.target
+    // Una imagen que va dentro de la nota ya trae sus datos: no hay nada que buscar.
+    const url = options.hooks?.imageUrl && !isDataUrl(source.target) ? options.hooks.imageUrl(source.target) : source.target
     if (url instanceof Promise) url.then(show, missing)
     else show(url)
     if (!view.classList.contains('is-broken')) view.appendChild(img)
@@ -241,7 +281,8 @@ function embedAt(segments: readonly LiveSegment[], start: number): { end: number
     if (wikilink ? segment.text === ']]' : segment.text.endsWith(')') && segments[i - 1].kind !== 'image-alt') {
       return reference ? { end: i + 1, reference } : null
     }
-    if (!wikilink && segment.text === '][') return null
+    // `![alt][etiqueta]`, `![etiqueta][]` o `![etiqueta]`: acaba en su último corchete.
+    if (!wikilink && segment.text === ']') return reference ? { end: i + 1, reference } : null
   }
   return null
 }
@@ -261,16 +302,18 @@ export function appendInline(parent: Node, segments: readonly LiveSegment[], opt
           ? createView(`embed\n${reference.target}\n${reference.label ?? ''}`, 'live-embed-view', options, (holder) => options.hooks!.renderEmbed!(holder, reference))
           : null
       for (; i < embed.end; i++) {
-        const node = createSegmentNodePlus(segments[i], options)
-        if (view && node instanceof HTMLElement) node.classList.add('live-view-source')
-        parent.appendChild(node)
+        for (const node of segmentNodes(segments[i], options)) {
+          if (view && node instanceof HTMLElement) node.classList.add('live-view-source')
+          parent.appendChild(node)
+        }
       }
       i--
       if (view) parent.appendChild(view)
       continue
     }
-    const node = createSegmentNodePlus(segment, options)
-    parent.appendChild(node)
+    const nodes = segmentNodes(segment, options)
+    const node = nodes[0]
+    for (const piece of nodes) parent.appendChild(piece)
     if (draws && options.hooks?.renderMath && (segment.kind === 'math-inline' || segment.kind === 'math-display') && node instanceof HTMLElement) {
       const display = segment.kind === 'math-display'
       const view = createView(`math\n${display}\n${segment.text}`, display ? 'live-math-view live-math-block-view' : 'live-math-view', options,
@@ -313,7 +356,7 @@ function codeHeader(language: string, labels: RenderLabels): HTMLElement {
     for (let el = button.closest('.live-line')?.nextElementSibling; el && el.classList.contains('live-code-line'); el = el.nextElementSibling) {
       // Dentro de una cita se copia sin la marca `>`.
       const quote = el.classList.contains('live-blockquote') ? el.firstElementChild?.textContent?.length ?? 0 : 0
-      code.push((el.textContent ?? '').slice(quote))
+      code.push(modelText(el).slice(quote))
     }
     void navigator.clipboard?.writeText(code.join('\n')).then(() => {
       button.textContent = labels.copied
@@ -386,7 +429,11 @@ export function renderLineElementPlus(line: LiveLine, index: number, options: Re
   }
 
   if (line.blockType === 'frontmatter-line' && (/^\s*-\s/.test(line.raw) || line.segments[2]?.text.startsWith('['))) div.classList.add('live-property-list')
-  if (line.segments[1]?.kind === 'ref-link-label' && line.segments[0].kind === 'text') div.classList.add('live-ref-def')
+  if (line.segments[1]?.kind === 'ref-link-label' && line.segments[0].kind === 'text') {
+    div.classList.add('live-ref-def')
+    // La definición de una imagen incrustada: su etiqueta y la pastilla de sus datos.
+    if (payloadRanges(line.segments[3]?.text ?? '').length) div.classList.add('live-embedded-def')
+  }
 
   if (sourceLine.segments.length === 0) {
     // Una línea con solo espacios los enseña: el cursor tiene que poder andar por ellos.

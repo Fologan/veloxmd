@@ -1,3 +1,4 @@
+import { targetStamp } from '../../reference-definitions.js'
 import type { LiveSegment } from '../../types.js'
 
 const SIZE = /^\s*\d+(?:\s*x\s*\d+)?\s*$/
@@ -22,7 +23,8 @@ export function createReferenceNode(segment: LiveSegment): HTMLElement | null {
     element.classList.add('has-label')
   }
   element.textContent = segment.text
-  element.dataset.referenceTarget = segment.reference.target
+  // Los datos de una imagen incrustada pesan megas: en el DOM va solo su firma.
+  element.dataset.referenceTarget = targetStamp(segment.reference.target)
   element.dataset.referenceSyntax = segment.reference.syntax
   element.dataset.referenceEmbed = String(segment.reference.embed)
   if (segment.reference.label) element.dataset.referenceLabel = segment.reference.label

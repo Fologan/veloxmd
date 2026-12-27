@@ -44,12 +44,22 @@ export function scrollContainerFor(element: HTMLElement): HTMLElement | null {
   return docOf(element).scrollingElement as HTMLElement | null
 }
 
+/**
+ * Lo que el anfitrión tapa de `scroller` por arriba y por abajo: su `scroll-padding`
+ * de CSS. Ahí flotan sus propias barras, y el cursor no puede quedar debajo.
+ */
+function coveredEdges(scroller: HTMLElement): CaretBox {
+  const { scrollPaddingTop, scrollPaddingBottom } = winOf(scroller).getComputedStyle(scroller)
+  const px = (value = '') => (parseFloat(value) || 0) * (value.endsWith('%') ? scroller.clientHeight / 100 : 1)
+  return { top: px(scrollPaddingTop), bottom: px(scrollPaddingBottom) }
+}
+
 /** Dónde empieza lo que se ve de `element`: lo recortan la ventana y los contenedores que no dejan salirse. */
 export function visibleTop(element: HTMLElement): number {
   let top = 0
   for (let parent = element.parentElement; parent; parent = parent.parentElement) {
     if (parent === docOf(element).scrollingElement || parent === docOf(element).body) continue
-    if (winOf(parent).getComputedStyle(parent).overflowY !== 'visible') top = Math.max(top, parent.getBoundingClientRect().top)
+    if (winOf(parent).getComputedStyle(parent).overflowY !== 'visible') top = Math.max(top, parent.getBoundingClientRect().top + coveredEdges(parent).top)
   }
   return top
 }
@@ -103,11 +113,12 @@ export class CaretScroller {
     this.animate(scroller, next)
   }
 
-  /** La parte visible del contenedor; si desplaza la página, la ventana. */
+  /** La parte visible del contenedor, sin lo que el anfitrión tapa; si desplaza la página, la ventana. */
   private viewBox(scroller: HTMLElement): CaretBox {
-    if (scroller === docOf(scroller).scrollingElement) return { top: 0, bottom: winOf(scroller).innerHeight }
+    const covered = coveredEdges(scroller)
+    if (scroller === docOf(scroller).scrollingElement) return { top: covered.top, bottom: winOf(scroller).innerHeight - covered.bottom }
     const rect = scroller.getBoundingClientRect()
-    return { top: rect.top, bottom: rect.top + rect.height }
+    return { top: rect.top + covered.top, bottom: rect.top + rect.height - covered.bottom }
   }
 
   private animate(scroller: HTMLElement, targetTop: number): void {

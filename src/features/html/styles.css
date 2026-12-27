@@ -1,0 +1,70 @@
+/* Un bloque ```html dibujado: una página sobre su papel blanco, como en un navegador. */
+.live-line.veloxmd-visual-plain-host:has(> .veloxmd-html-page-block) {
+  margin-inline-start: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.veloxmd-html-surface {
+  position: relative;
+  overflow: hidden;
+  border-radius: 6px;
+  background: #fff;
+}
+
+.veloxmd-html-frame {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: #fff;
+  color-scheme: light;
+}
+
+.veloxmd-html-frame.is-loading {
+  opacity: 0;
+}
+
+.veloxmd-html-surface.is-stopped {
+  background: transparent;
+}
+
+/* Mientras se edita: qué página es y cómo verla. */
+.veloxmd-html-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  /* A la derecha queda el botón de ver el código. */
+  padding: 12px 56px 12px 14px;
+  border: 1px solid var(--veloxmd-border);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.veloxmd-html-card-name {
+  overflow: hidden;
+  min-width: 0;
+  font-family: var(--veloxmd-font-family);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.veloxmd-html-stopped,
+.veloxmd-html-note {
+  margin: 0;
+  color: var(--veloxmd-text-muted);
+  font-family: var(--veloxmd-font-family);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: normal;
+}
+
+.veloxmd-html-stopped {
+  padding: 16px;
+}
+
+.veloxmd-html-note {
+  padding: 4px 2px 0;
+  overflow-wrap: anywhere;
+}

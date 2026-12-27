@@ -4,8 +4,11 @@
 // - un número con sus separadores (`1.234,5`) es una palabra;
 // - letras con guiones y apóstrofos forman una palabra (`e-mail`, `don't`);
 // - en chino y japonés cada carácter cuenta como una palabra;
-// - los caracteres son el largo del texto sin el frontmatter.
+// - los caracteres son el largo del texto sin el frontmatter;
+// - los datos de las imágenes que van dentro de la nota no cuentan.
 // =============================================================================
+
+import { withoutEmbedded } from '../images/payload.js'
 
 export interface TextStats {
   words: number
@@ -33,6 +36,6 @@ export function countWords(text: string): number {
 
 /** Palabras y caracteres de una nota entera (sin frontmatter) o de una selección. */
 export function textStats(text: string, options: { selection?: boolean } = {}): TextStats {
-  const body = options.selection ? text : withoutFrontmatter(text)
+  const body = withoutEmbedded(options.selection ? text : withoutFrontmatter(text))
   return { words: countWords(body), characters: body.length }
 }

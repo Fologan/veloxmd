@@ -9,7 +9,7 @@
 // - La palabra que se está escribiendo no se marca hasta que el cursor sale.
 // =============================================================================
 
-import { canHighlight, caretFromPoint, listenOutside, paintHighlight, rangeBetween } from '../../dom-env.js'
+import { canHighlight, caretFromPoint, listenOutside, paintHighlight, raiseMenu, rangeBetween } from '../../dom-env.js'
 import { lineElement } from '../../line-index.js'
 import { getFlatOffset, setFlatOffset } from '../../cursor.js'
 import { documentWords, lineWords, skippedLines, type SpellWord } from './words.js'
@@ -73,7 +73,7 @@ export class SpellingController {
   private misspelled: SpellWord[] = []
   private menu: HTMLElement | null = null
   private destroyed = false
-  private readonly offOutside: () => void
+  private readonly offOutside: Array<() => void>
   private readonly onContextMenu = (event: MouseEvent) => this.openMenu(event)
   private readonly onDocumentPointer = (event: Event) => {
     if (this.menu && !this.menu.contains(event.target as Node)) this.closeMenu()
@@ -87,7 +87,10 @@ export class SpellingController {
   ) {
     controllers.add(this)
     if (options.contextMenu !== false) host.root.addEventListener('contextmenu', this.onContextMenu)
-    this.offOutside = listenOutside(host.root, 'document', 'mousedown', this.onDocumentPointer, true)
+    this.offOutside = [
+      listenOutside(host.root, 'document', 'mousedown', this.onDocumentPointer, true),
+      listenOutside(host.root, 'document', 'scroll', () => this.closeMenu(), true),
+    ]
     this.schedule()
   }
 
@@ -96,7 +99,7 @@ export class SpellingController {
     if (this.timer) clearTimeout(this.timer)
     controllers.delete(this)
     this.host.root.removeEventListener('contextmenu', this.onContextMenu)
-    this.offOutside()
+    for (const off of this.offOutside) off()
     this.closeMenu()
     paintHighlight(HIGHLIGHT_NAME, this, [], this.host.root)
   }
@@ -222,10 +225,10 @@ export class SpellingController {
     const menu = document.createElement('div')
     menu.className = 'veloxmd-spell-menu'
     menu.setAttribute('role', 'menu')
-    const wrapperRect = this.host.wrapper.getBoundingClientRect()
-    menu.style.left = `${event.clientX - wrapperRect.left}px`
-    menu.style.top = `${event.clientY - wrapperRect.top}px`
+    menu.style.left = `${event.clientX}px`
+    menu.style.top = `${event.clientY}px`
     this.host.wrapper.appendChild(menu)
+    raiseMenu(menu)
     this.menu = menu
 
     let suggestions: string[] = []

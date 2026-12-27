@@ -5,6 +5,8 @@ export interface ImageLabels {
   originalSize: string
   /** Nombre de archivo de una imagen pegada (le siguen la fecha y la hora). */
   pastedImage: string
+  /** Etiqueta de una imagen sin nombre que va dentro de la nota (`[image]: data:…`). */
+  embeddedName: string
 }
 
-export const DEFAULT_IMAGE_LABELS: ImageLabels = { close: 'Close', originalSize: 'Original size', pastedImage: 'Pasted image' }
+export const DEFAULT_IMAGE_LABELS: ImageLabels = { close: 'Close', originalSize: 'Original size', pastedImage: 'Pasted image', embeddedName: 'image' }

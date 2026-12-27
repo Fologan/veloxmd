@@ -6,6 +6,8 @@
 // palabras pegadas a cifras, `_`, `@` o barras (identificadores, correos, rutas).
 // =============================================================================
 
+import { proseRanges } from '../images/payload.js'
+
 export interface SpellWord {
   /** Línea (desde 0). */
   line: number
@@ -24,6 +26,7 @@ const INLINE_SKIPS = [
   /\S+@\S+/g, // correos
   /[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)+/gu, // dominios y archivos (dominio.com, nota.md)
   /\]\([^)]*\)/g, // destino de [texto](destino)
+  /\]\[[^\]\n]*\]/g, // etiqueta de [texto][etiqueta]
   /<[^>\n]+>/g, // etiquetas HTML y autoenlaces
   /\[\[[^\]|]*/g, // destino de [[wikilink]] (el texto tras | sí se revisa)
   /(^|[\s(])#[^\s#]+/g, // #tags
@@ -63,8 +66,15 @@ export function skippedLines(lines: string[]): Set<number> {
   return skipped
 }
 
-/** Palabras revisables de una línea de prosa. */
+/** Palabras revisables de una línea de prosa. Los datos de una imagen incrustada no se leen. */
 export function lineWords(text: string, line: number): SpellWord[] {
+  const prose = proseRanges(text)
+  if (!prose) return wordsIn(text, line, 0)
+  return prose.flatMap(({ from, to }) => wordsIn(text.slice(from, to), line, from))
+}
+
+/** Palabras revisables de `text`, que empieza en la columna `offset` de su línea. */
+function wordsIn(text: string, line: number, offset: number): SpellWord[] {
   const skips: Array<[number, number]> = []
   for (const pattern of INLINE_SKIPS) {
     pattern.lastIndex = 0
@@ -81,7 +91,7 @@ export function lineWords(text: string, line: number): SpellWord[] {
     if (word.length < 2) continue
     if (GLUE.test(text[from - 1] ?? '') || GLUE.test(text[to] ?? '')) continue
     if (skips.some(([a, b]) => from < b && to > a)) continue
-    out.push({ line, from, to, word })
+    out.push({ line, from: from + offset, to: to + offset, word })
   }
   return out
 }

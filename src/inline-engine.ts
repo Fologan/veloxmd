@@ -13,6 +13,7 @@
 
 import { autolinkAt, bareUrlAt, closingBracket, codeSpanEnd, linkDestination } from './features/links/parse.js'
 import { parseWikilinkInline } from './features/reference-syntax/parse.js'
+import { referenceKey } from './reference-definitions.js'
 import type { HighlightColor, InlineMark, LiveReferenceMeta, LiveSegment } from './types.js'
 
 const CITATION_END = '\uE201'
@@ -32,11 +33,16 @@ export const COLOR_SYMBOLS = Object.fromEntries(
   Object.entries(HIGHLIGHT_COLORS).map(([symbol, color]) => [color, symbol]),
 ) as Readonly<Record<HighlightColor, string>>
 
+/** A qué apunta una imagen por referencia: al destino que define su etiqueta. */
+function imageReference(target: string | undefined, label: string): LiveReferenceMeta | undefined {
+  return target === undefined ? undefined : { target, syntax: 'markdown-image', embed: true, ...(label ? { label } : {}) }
+}
+
 export interface InlineOptions {
   /** Solo lo básico: énfasis, código, tachado, enlaces e imágenes. */
   basic?: boolean
-  /** Etiquetas (`[ref]: …`) definidas en la nota, en minúsculas: hacen enlace a `[ref]` suelto. */
-  references?: ReadonlySet<string>
+  /** Enlaces (`[ref]: destino`) definidos en la nota, por su etiqueta en minúsculas: hacen enlace a `[ref]` suelto e imagen a `![alt][ref]`. */
+  references?: ReadonlyMap<string, string>
 }
 
 /** De fuera adentro: el orden en que se anidan al dibujar. */
@@ -316,18 +322,21 @@ class InlineParser {
       const refTo = text.indexOf(']', labelTo + 2)
       if (refTo !== -1 && refTo < to && text[labelTo + 2] !== '[') {
         const name = text.slice(labelTo + 2, refTo) || label
-        if (!this.options.references || this.options.references.has(name.trim().toLowerCase())) {
+        const target = this.options.references?.get(referenceKey(name))
+        if (!this.options.references || target !== undefined) {
+          const reference = image ? imageReference(target, label) : undefined
           this.token(at, labelFrom, 'syntax')
-          this.label(labelFrom, labelTo, image ? 'image-alt' : 'ref-link-text', undefined, image)
+          this.label(labelFrom, labelTo, image ? 'image-alt' : 'ref-link-text', reference, image)
           this.token(labelTo, labelTo + 2, 'syntax')
-          this.token(labelTo + 2, refTo, 'ref-link-label')
+          this.token(labelTo + 2, refTo, 'ref-link-label', reference)
           return this.token(refTo, refTo + 1, 'syntax')
         }
       }
     }
-    if (label && this.options.references?.has(label.trim().toLowerCase())) {
+    const target = label ? this.options.references?.get(referenceKey(label)) : undefined
+    if (target !== undefined) {
       this.token(at, labelFrom, 'syntax')
-      this.label(labelFrom, labelTo, image ? 'image-alt' : 'ref-link-text', undefined, image)
+      this.label(labelFrom, labelTo, image ? 'image-alt' : 'ref-link-text', image ? imageReference(target, label) : undefined, image)
       return this.token(labelTo, labelTo + 1, 'syntax')
     }
     return -1

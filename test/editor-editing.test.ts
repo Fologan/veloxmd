@@ -194,6 +194,35 @@ describe('LiveEditor basic editing', () => {
     expect(scrollHost.scrollTop).toBeGreaterThan(0)
   })
 
+  it('keeps the caret clear of what the host floats over the bottom (scroll-padding)', () => {
+    const scrolledTo = (scrollPaddingBottom: string) => {
+      const frames: FrameRequestCallback[] = []
+      vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => frames.push(callback))
+      const scrollHost = document.createElement('div')
+      scrollHost.style.overflowY = 'auto'
+      scrollHost.style.scrollPaddingBottom = scrollPaddingBottom
+      Object.defineProperty(scrollHost, 'clientHeight', { configurable: true, value: 600 })
+      Object.defineProperty(scrollHost, 'scrollHeight', { configurable: true, value: 1200 })
+      document.body.appendChild(scrollHost)
+      const editor = new LiveEditorPlus(scrollHost)
+      editors.push(editor)
+      const root = scrollHost.querySelector<HTMLElement>('.live-editor')
+      if (!root) throw new Error('Editor root not rendered')
+      vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function mockRect(this: HTMLElement) {
+        if (this === scrollHost) return rect(0, 600)
+        return this.dataset.line === '1' ? rect(560, 590) : rect(20, 50)
+      })
+      editor.setValue('hola')
+      setCursor(root, 0, 4)
+      key(root, 'Enter')
+      for (let time = 0; frames.length > 0; time += 200) frames.shift()?.(time)
+      return scrollHost.scrollTop
+    }
+
+    expect(scrolledTo('')).toBe(98)
+    expect(scrolledTo('100px')).toBe(180)
+  })
+
   it('animates caret autoscroll instead of jumping in one frame', () => {
     const frames: Array<{ id: number; callback: FrameRequestCallback; cancelled: boolean }> = []
     let frameId = 0
@@ -448,6 +477,32 @@ describe('LiveEditor basic editing', () => {
     }))
 
     expect(editor.getValue()).toBe('**bold**')
+  })
+
+  it('closes a toolbar menu with Escape, and only the main mouse button acts', () => {
+    const { editor, root, container } = createEditor(undefined, true)
+    editor.setValue('bold')
+    selectRange(root, 0, 0, 0, 4)
+
+    const press = (action: string, button = 0) => container
+      .querySelector(`.veloxmd-toolbar-btn[data-action="${action}"]`)!
+      .dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button }))
+    const openMenus = () => container.querySelectorAll('.veloxmd-toolbar-dropdown.open').length
+
+    press('bold', 2)
+    expect(editor.getValue()).toBe('bold')
+
+    press('heading')
+    expect(openMenus()).toBe(1)
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    document.body.dispatchEvent(escape)
+    expect(openMenus()).toBe(0)
+    expect(escape.defaultPrevented).toBe(true)
+
+    // Sin menú abierto, Escape es de quien lo quiera.
+    const free = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    document.body.dispatchEvent(free)
+    expect(free.defaultPrevented).toBe(false)
   })
 })
 

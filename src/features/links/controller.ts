@@ -34,8 +34,8 @@ export interface LinkHost {
   setCaret?(at: LinkPosition): void
   positionFromPoint(x: number, y: number): LinkPosition | null
   insertText(at: LinkPosition, text: string): void
-  /** Guarda archivos soltados cuando la app no da `dropFiles`. */
-  saveFiles?(files: File[]): Promise<string | null>
+  /** Mete en la nota los archivos soltados en ese punto de la pantalla, cuando la app no da `dropFiles`. */
+  insertFiles?(files: File[], point: { x: number; y: number }): Promise<void>
 }
 
 export interface LinkOpenOptions {
@@ -376,7 +376,7 @@ export class LinkController {
     const types = Array.from(data.types ?? [])
     if (types.includes(LINK_MIME)) return 'link'
     if (this.handlers.dropData && this.handlers.dropTypes?.some((type) => types.includes(type))) return 'data'
-    if (types.includes('Files') && (this.handlers.dropFiles || this.host.saveFiles)) return 'files'
+    if (types.includes('Files') && (this.handlers.dropFiles || this.host.insertFiles)) return 'files'
     return null
   }
 
@@ -399,6 +399,12 @@ export class LinkController {
     const kind = this.accepts(data)
     this.hideDropCursor()
     if (!kind || !data) return
+    if (kind === 'files' && !this.handlers.dropFiles) {
+      e.preventDefault()
+      e.stopPropagation()
+      void this.host.insertFiles?.(Array.from(data.files ?? []), { x: e.clientX, y: e.clientY })
+      return
+    }
     const at = this.host.positionFromPoint(e.clientX, e.clientY) ?? this.host.getCaret()
     if (!at) return
     e.preventDefault()
@@ -416,8 +422,7 @@ export class LinkController {
     }
     const files = Array.from(data.files ?? [])
     if (!files.length) return
-    const saved = this.handlers.dropFiles ? this.handlers.dropFiles(files, at) : this.host.saveFiles?.(files)
-    if (saved) void this.insert(at, saved)
+    void this.insert(at, this.handlers.dropFiles!(files, at))
   }
 
   private async insert(at: LinkPosition, pending: Promise<string | null>): Promise<boolean> {

@@ -14,7 +14,7 @@ import { parseLiveDocument } from './parse-block.js'
 import { createSegmentNode, renderLineElement } from './render.js'
 import { labelsFor, type EditorLabels, type Locale, type PartialLabels } from './labels.js'
 import type { RenderHooks } from './render-hooks.js'
-import { getFlatOffset, setFlatOffset } from './cursor.js'
+import { getFlatOffset, modelText, setFlatOffset } from './cursor.js'
 import { CaretScroller, scrollContainerFor, type CaretTarget, type ScrollMode } from './caret-scroll.js'
 import { History, lineDiff, type EditKind } from './history.js'
 import { lineElement, lineIndexOf, registerLineElements, lineFrom } from './line-index.js'
@@ -88,7 +88,33 @@ import { InlineTitle, type TitleOptions } from './features/title/index.js'
 import { transferText } from './features/clipboard/index.js'
 import { LinkController, type LinkHandlers, type LinkOpenOptions } from './features/links/index.js'
 import { ComfortController, markdownToClipboardHtml, type ComfortOptions } from './features/comfort/index.js'
-import { ImageController, handleFilePaste, imageElementPosition, pastedImageName, saveFiles, type SaveAttachment } from './features/images/index.js'
+import {
+  ImageController,
+  PAYLOAD_MIN,
+  appendDefinitions,
+  dataDefinition,
+  dropOrphans,
+  embedLinked,
+  extractEmbedded,
+  guardPayloads,
+  handleFilePaste,
+  imageElementPosition,
+  imagesIn,
+  isDataUrl,
+  keepDataLines,
+  linkedImages,
+  loadLinkedImages,
+  pastedImageName,
+  payloadEdge,
+  proseEnd,
+  saveEmbeddedImages,
+  saveFiles,
+  unpackCarried,
+  withDefinitions,
+  type LoadImage,
+  type SaveAttachment,
+} from './features/images/index.js'
+import { definedReferences } from './reference-definitions.js'
 import {
   ContextMenuController,
   headingOf,
@@ -147,6 +173,13 @@ const INLINE_KINDS: Record<string, InlineKind> = {
 }
 
 const STATS_DELAY_MS = 200
+
+/**
+ * Lo último que se copió con imágenes incrustadas: su texto y el mismo con los
+ * datos detrás. Un pegado que solo trae el texto (menú contextual, arrastrar)
+ * las recupera de aquí, también en otra nota.
+ */
+let carriedCopy: { plain: string; markdown: string } | null = null
 
 /** Lo que se puede cambiar con el editor ya en marcha (`setOptions`). */
 export interface EditorSettings {
@@ -379,15 +412,14 @@ export class LiveEditor {
       release: () => this.onSelectionChange(),
       clipboard: (from, to) => {
         const plain = this.transformCopiedText(this.getValue().slice(from, to))
-        return { plain, html: this.clipboardHtml(plain) }
+        return { plain, html: this.clipboardHtml(this.carrying(plain)) }
       },
-      moveText: (from, to, at, copy) => this.moveText(from, to, at, copy),
+      moveText: (from, to, at, copy) => this.moveText(from, to, this.pastDataLine(at), copy),
       dropped: (e, at) => {
-        this.focusRoot()
-        this.restoreSelectionByFlat(at, at, 'none')
+        const lead = this.placeDrop(e.clientX, e.clientY, at)
         // Con Mayús se suelta el texto tal cual, sin convertir.
         if (e.shiftKey) this.pasteContent(e.dataTransfer?.getData('text/plain') ?? '')
-        else this.pasteTransfer(e)
+        else this.pasteTransfer(e, lead)
       },
     })
 
@@ -505,7 +537,7 @@ export class LiveEditor {
         this.applyTextEdit({ changes: [{ from: flat, to: flat, insert: text }], anchor: end, head: end })
         this.focusRoot()
       },
-      saveFiles: this.saveAttachment ? (files) => saveFiles(files, this.saveAttachment!) : undefined,
+      insertFiles: this.saveAttachment ? (files, point) => this.insertFiles(files, point) : undefined,
     })
     this.folding = new FoldingController({
       root: this.root,
@@ -587,8 +619,9 @@ export class LiveEditor {
 
   /** Primer documento, con todo ya montado (también lo de las clases que heredan). */
   protected start(options: EditorOptions | undefined): void {
-    if (options?.value) this.open(options.value)
+    // Primero el modo: abrirla en uno y pasarla a otro dibujaría dos veces la nota.
     if (options?.viewMode && options.viewMode !== this.viewMode) this.setViewMode(options.viewMode)
+    if (options?.value) this.open(options.value)
   }
 
   destroy(): void {
@@ -985,6 +1018,13 @@ export class LiveEditor {
     if (!this.saveSelection()) this.restoreCursor({ line: bodyLine(this.lines), offset: 0 })
   }
 
+  /** Lleva el cursor al final del texto, como un clic en el blanco de debajo. */
+  focusEnd(): void {
+    this.focusRoot()
+    const end = this.textEnd()
+    this.restoreSelectionByFlat(end, end, 'none')
+  }
+
   /** Al volver al texto (Tab, `focus()` de la app) el navegador llevaría el cursor al principio. */
   private onFocusIn(event: FocusEvent): void {
     if (event.target !== this.root) return
@@ -1048,6 +1088,8 @@ export class LiveEditor {
       case 'editor:toggle-source': this.setViewMode(this.viewMode === 'source' ? 'hybrid' : 'source'); return true
       case 'editor:set-heading': return this.chooseHeading()
       case 'editor:attach-file': return this.attachFiles()
+      case 'editor:embed-images': void this.embedImages(); return true
+      case 'editor:extract-images': void this.extractImages(); return true
       case 'editor:toggle-fold-properties': return this.foldProperties()
       case 'editor:toggle-spellcheck': this.setOptions({ spellcheck: !this.settings.spellcheck }); return true
       case 'editor:toggle-line-numbers': this.toggleComfort('lineNumbers'); return true
@@ -1419,8 +1461,9 @@ export class LiveEditor {
   private applyTextEdit(edit: TextEdit, kind: EditKind = 'other', keepCursors = false): boolean {
     if (!this.settings.editable && edit.changes.length) return false
     if (!keepCursors) this.clearCursors()
-    const next = edit.changes.length ? this.applyChanges(edit.changes) : this.lines
-    const after = { anchor: positionIn(next, edit.anchor), focus: positionIn(next, edit.head) }
+    const { lines: next, after } = edit.changes.length
+      ? this.editedLines(edit)
+      : { lines: this.lines, after: { anchor: positionIn(this.lines, edit.anchor), focus: positionIn(this.lines, edit.head) } }
     const changed = this.commitLines(next, { kind, after })
     const scroll: ScrollMode = !changed || kind === 'newline' ? 'safe' : 'visible'
     this.restoreSelection(after, scroll)
@@ -1430,6 +1473,39 @@ export class LiveEditor {
       this.emitChange()
     }
     return true
+  }
+
+  /**
+   * Las líneas tras `edit` y dónde queda la selección, cuidando las imágenes
+   * que van dentro de la nota: sus datos se borran enteros o no se tocan, nada
+   * se escribe en su línea, los que llegan con lo que se escribe van al final, y
+   * los de una imagen que se borró y ya nadie usa se van con ella. Todo en el
+   * mismo paso de deshacer.
+   */
+  private editedLines(edit: TextEdit): { lines: string[]; after: SelectionSnapshot } {
+    const locate = (flat: number) => positionIn(this.lines, flat)
+    const carried = unpackCarried(this.lines, edit)
+    const flatOf = ({ line, offset }: TextPosition) => this._lineOffsetToFlat(line, offset) ?? 0
+    const kept = keepDataLines(this.lines, carried?.edit ?? edit, locate, flatOf, this.viewMode === 'source')
+    const { changes, anchor, head } = guardPayloads(this.lines, kept, locate)
+    const removed = this.removedImages(changes)
+    let lines = this.applyChanges(changes)
+    let after = { anchor: positionIn(lines, anchor), focus: positionIn(lines, head) }
+    const settle = (next: string[]) => {
+      if (next === lines) return
+      after = mapSelection(lines, next, after)
+      lines = next
+    }
+    if (carried?.definitions.length) settle(appendDefinitions(lines, carried.definitions))
+    if (removed) settle(dropOrphans(lines, removed))
+    return { lines, after }
+  }
+
+  /** Lo que borran unos cambios, si en ello va alguna imagen por referencia (`![pie][etiqueta]`). */
+  private removedImages(changes: readonly TextChange[]): string {
+    let removed = ''
+    for (const { from, to } of changes) if (to > from) removed += `${this.getValue().slice(from, to)}\n`
+    return removed.includes('![') ? removed : ''
   }
 
   /** Una edición terminó: ya está pintada y con el cursor en su sitio (deshacer no pasa por aquí). */
@@ -1795,7 +1871,34 @@ export class LiveEditor {
     const state = this.textState()
     if (!state) return false
     if (state.anchor !== state.head && !extend) return this.moveHead(this.edgeOf(state, direction), false)
-    return this.moveHead(byWord ? moveByGroup(state.doc, state.head, direction) : moveByChar(state.doc, state.head, direction), extend)
+    const target = byWord ? moveByGroup(state.doc, state.head, direction) : moveByChar(state.doc, state.head, direction)
+    return this.moveHead(this.pastPayload(target, direction), extend)
+  }
+
+  /** Los datos de una imagen incrustada se cruzan de un paso: si `flat` cae dentro, su borde en el sentido de la marcha. */
+  private pastPayload(flat: number, direction: -1 | 1): number {
+    const at = this._flatToLineOffset(flat)
+    const line = at ? this.lines[at.line] : ''
+    return at && line.length >= PAYLOAD_MIN ? flat + payloadEdge(line, at.offset, direction) - at.offset : flat
+  }
+
+  /** Soltar algo sobre los datos de una imagen, aunque sea en su etiqueta, es soltarlo tras ellos. */
+  private pastDataLine(flat: number): number {
+    const at = this._flatToLineOffset(flat)
+    const line = at ? this.lines[at.line] : ''
+    return at && line.length >= PAYLOAD_MIN && dataDefinition(line) ? flat + line.length - at.offset : flat
+  }
+
+  /** Dónde acaba la nota para quien escribe: el final de su texto, antes de los datos de las imágenes. */
+  private textEnd(): number {
+    const end = proseEnd(this.lines)
+    return (end && this._lineOffsetToFlat(end.line, end.offset)) ?? this.getValue().length
+  }
+
+  /** A dónde lleva Ctrl+Fin: al final del texto y, si ya está ahí o amplía la selección, al de verdad. */
+  private documentEnd(extend: boolean): number {
+    const end = this.textEnd()
+    return extend || end === this.textState()?.head ? this.getValue().length : end
   }
 
   /** Hacia dónde avanza el texto con ← y →: de derecha a izquierda, al revés. */
@@ -2056,19 +2159,62 @@ export class LiveEditor {
   }
 
   /** Pega o suelta en la selección: archivos e imágenes como adjuntos, y lo demás como texto. */
-  private pasteTransfer(e: ClipboardEvent | DragEvent): void {
+  private pasteTransfer(e: ClipboardEvent | DragEvent, lead = ''): void {
     const data = 'clipboardData' in e ? e.clipboardData : (e as DragEvent).dataTransfer
     if (!data) return
     const pending = handleFilePaste(e, this.saveAttachment, { ...this.settings, imageName: this.labels.images.pastedImage })
-    if (e.defaultPrevented) void this.insertWhenReady(pending)
+    if (e.defaultPrevented) void this.insertWhenReady(pending, lead)
     else this.pasteContent(transferText(data, this.settings))
   }
 
-  /** Escribe en la selección de ahora un texto que aún se está preparando (guardar un adjunto tarda). */
-  private async insertWhenReady(pending: Promise<string | null>): Promise<void> {
+  /**
+   * Mete unos archivos en la nota como si se soltaran en ese punto de la
+   * pantalla, o donde está el cursor. Un punto a un lado del texto vale por la
+   * línea de su altura; uno por debajo, por el final de la nota.
+   */
+  async insertFiles(files: File[], point?: { x: number; y: number }): Promise<void> {
+    const save = this.saveAttachment
+    if (!save || !this.settings.editable || !files.length) return
+    const lead = point ? this.placeDrop(point.x, point.y) : ''
+    await this.insertWhenReady(saveFiles(files, save), lead)
+  }
+
+  /** ¿Está ese punto por debajo de la última línea? */
+  private isBelowText(y: number): boolean {
+    const last = this.root.lastElementChild?.getBoundingClientRect()
+    return last !== undefined && y > last.bottom
+  }
+
+  /**
+   * Pone el cursor donde cae lo que se suelta: encima de una imagen, justo
+   * detrás de ella. Da lo que va delante: tras una imagen que cierra su línea,
+   * o debajo del texto, un párrafo aparte.
+   */
+  private placeDrop(x: number, y: number, under?: number): string {
+    this.focusRoot()
+    const below = this.isBelowText(y)
+    let spot = below ? this.textEnd() : under
+    if (spot === undefined) {
+      const { left, right, top } = this.root.getBoundingClientRect()
+      const near = this.positionFromPoint(Math.min(Math.max(x, left + 1), right - 1), Math.max(y, top + 1))
+      spot = (near && this._lineOffsetToFlat(near.line, near.offset)) ?? this.textEnd()
+    }
+    spot = this.pastDataLine(spot)
+    const at = this._flatToLineOffset(spot) ?? { line: 0, offset: 0 }
+    const line = this.lines[at.line]
+    const image = imagesIn(line).find(({ from, to }) => at.offset > from && at.offset <= to)
+    if (image) spot += image.to - at.offset
+    this.restoreSelectionByFlat(spot, spot, 'none')
+    const apart = image ? !line.slice(image.to).trim() : below && line.trim()
+    return apart ? '\n\n' : ''
+  }
+
+  /** Escribe en la selección de ahora un texto que aún se está preparando (guardar un adjunto tarda), con `lead` delante. */
+  private async insertWhenReady(pending: Promise<string | null>, lead = ''): Promise<void> {
     const lines = this.lines
     const selection = this.saveSelection() ?? this.remembered
-    const text = await pending.catch(() => null)
+    const ready = await pending.catch(() => null)
+    const text = ready && lead + ready
     if (!text || !selection || !this.root.isConnected) return
     const { anchor, focus } = mapSelection(lines, this.lines, selection)
     const at = [anchor, focus].map(({ line, offset }) => this._lineOffsetToFlat(line, offset) ?? 0)
@@ -2090,9 +2236,66 @@ export class LiveEditor {
     return true
   }
 
+  /**
+   * Mete en la nota las imágenes que tiene enlazadas en archivos: cada
+   * `![[foto.png]]` pasa a `![][foto]` y sus datos van al final, en
+   * `[foto]: data:…`. La nota se lleva así sus fotos a donde vaya. `load` da
+   * cada imagen por su ruta (el archivo, o ya sus datos `data:`); por defecto
+   * se pide a `hooks.imageUrl`. Devuelve cuántas metió; un solo paso de deshacer.
+   */
+  async embedImages(load: LoadImage = (path) => this.loadImage(path)): Promise<number> {
+    if (!this.settings.editable) return 0
+    const loaded = await loadLinkedImages(linkedImages(this.lines), load)
+    // Sobre la nota de ahora: mientras se cargaban se pudo seguir escribiendo.
+    const { lines, count } = embedLinked(this.lines, loaded, this.imageFallbackName())
+    if (count) this.replaceLines(lines)
+    return count
+  }
+
+  /**
+   * Saca a archivos las imágenes que van dentro de la nota: `save` guarda cada
+   * una (por defecto, `saveAttachment`) y la nota pasa a enlazarla. Devuelve
+   * cuántas sacó; un solo paso de deshacer.
+   */
+  async extractImages(save: SaveAttachment | null = this.saveAttachment): Promise<number> {
+    if (!save || !this.settings.editable) return 0
+    const saved = await saveEmbeddedImages(this.lines, save, this.imageFallbackName())
+    // Sobre la nota de ahora: mientras se guardaban se pudo seguir escribiendo.
+    const { lines, count } = extractEmbedded(this.lines, saved)
+    if (count) this.replaceLines(lines)
+    return count
+  }
+
+  /** La imagen de `path`, como la ve la app (`hooks.imageUrl`): su archivo, o sus datos `data:` si ya los trae. */
+  private async loadImage(path: string): Promise<Blob | string | null> {
+    const url = this.hooks.imageUrl ? await this.hooks.imageUrl(path) : path
+    if (!url) return null
+    if (isDataUrl(url)) return url
+    const response = await fetch(url)
+    return response.ok ? response.blob() : null
+  }
+
+  /** Nombre para una imagen que no tiene: `imagen`. */
+  private imageFallbackName(): string {
+    return this.labels.images.embeddedName
+  }
+
+  /** Cambia el texto entero en un paso de deshacer, con el cursor donde le toque. */
+  private replaceLines(next: string[]): void {
+    const selection = this.saveSelection() ?? this.remembered
+    const after = selection ? mapSelection(this.lines, next, selection) : null
+    if (!this.commitLines(next, { after })) return
+    if (after && this.saveSelection()) this.restoreSelection(after, 'safe')
+    this.syncFocus()
+    this.onEditSettled()
+    this.emitChange()
+  }
+
   /** Pega texto en la selección, encajándolo con la lista, el enlace o los cursores que haya. */
   protected pasteContent(pasted: string): void {
-    const text = this.normalizeInputText(pasted)
+    const plain = this.normalizeInputText(pasted)
+    // Lo copiado aquí con imágenes incrustadas llega con ellas aunque el pegado solo traiga el texto.
+    const text = carriedCopy && plain === carriedCopy.plain ? carriedCopy.markdown : plain
     if (!text) return
     if (this.extraCursors.length && this.pasteInCursors(text)) return
     if (this.linewiseCopy !== null && text === this.linewiseCopy && this.runRule((state) => pasteLinesAbove(state, text))) return
@@ -2166,22 +2369,45 @@ export class LiveEditor {
   }
 
   private writeClipboard(e: ClipboardEvent, content: { text: string; linewise: boolean }, text: string): void {
+    // El texto plano va limpio; el Markdown y el HTML llevan las imágenes incrustadas que usa.
+    const markdown = this.carrying(text)
     e.clipboardData?.setData('text/plain', text)
-    e.clipboardData?.setData('text/markdown', text)
+    e.clipboardData?.setData('text/markdown', markdown)
     // Copiar con formato: al pegar en Word o en el correo llega con estilo.
-    e.clipboardData?.setData('text/html', this.clipboardHtml(text))
+    e.clipboardData?.setData('text/html', this.clipboardHtml(markdown))
     e.preventDefault()
-    this.linewiseCopy = content.linewise ? text : null
+    this.linewiseCopy = content.linewise ? markdown : null
+  }
+
+  /** `text` con los datos de las imágenes incrustadas que usa detrás: así llegan con él a donde se pegue. */
+  private carrying(text: string, definitions: ReadonlyMap<string, string> = definedReferences(this.lines)): string {
+    const markdown = withDefinitions(text, definitions)
+    carriedCopy = markdown === text ? null : { plain: text, markdown }
+    return markdown
+  }
+
+  /** Copiar o cortar la imagen seleccionada; si va dentro de la nota, con sus datos. */
+  private copyImage(e: ClipboardEvent): boolean {
+    // Antes de cortar: después, los datos de una imagen que ya nadie usa no están.
+    const definitions = definedReferences(this.lines)
+    if (!this.images?.handleCopy(e)) return false
+    const text = e.clipboardData?.getData('text/plain') ?? ''
+    const markdown = this.carrying(text, definitions)
+    if (markdown !== text) {
+      e.clipboardData?.setData('text/markdown', markdown)
+      e.clipboardData?.setData('text/html', this.clipboardHtml(markdown))
+    }
+    return true
   }
 
   protected onCopy(e: ClipboardEvent): void {
-    if (this.images?.handleCopy(e)) return
+    if (this.copyImage(e)) return
     const content = this.copiedContent()
     if (content) this.writeClipboard(e, content, this.transformCopiedText(content.text))
   }
 
   private onCut(e: ClipboardEvent): void {
-    if (this.images?.handleCopy(e)) return
+    if (this.copyImage(e)) return
     const content = this.copiedContent()
     if (!content) return
     this.writeClipboard(e, content, content.text)
@@ -2371,7 +2597,7 @@ export class LiveEditor {
     if (e.key === 'End' && !e.altKey) {
       e.preventDefault()
       if (usesCommandKey) {
-        this.moveHead(this.getValue().length, e.shiftKey)
+        this.moveHead(this.documentEnd(e.shiftKey), e.shiftKey)
       } else {
         this.moveToLineBoundary(1, e.shiftKey)
       }
@@ -2553,6 +2779,12 @@ export class LiveEditor {
       }
     } else {
       this.clearCursors()
+    }
+    if (e.target === this.root && !e.shiftKey && e.detail < 2 && this.isBelowText(e.clientY) && proseEnd(this.lines)) {
+      // El navegador lo llevaría a los datos de las imágenes, que son la última línea.
+      e.preventDefault()
+      this.focusEnd()
+      return
     }
     this.pointer?.press(e)
   }
@@ -3080,18 +3312,6 @@ function positionIn(lines: string[], flat: number): TextPosition {
   }
   const last = Math.max(0, lines.length - 1)
   return { line: last, offset: lines[last]?.length ?? 0 }
-}
-
-/** El Markdown que representa un trozo del DOM: los adornos no cuentan, salvo los que sustituyen texto. */
-function modelText(container: Node): string {
-  let text = ''
-  for (const node of container.childNodes) {
-    if (node.nodeType === Node.TEXT_NODE) text += node.textContent || ''
-    else if (!(node instanceof HTMLElement)) continue
-    else if (node.contentEditable === 'false') text += node.dataset.raw ?? ''
-    else text += node.tagName === 'BR' ? '\n' : modelText(node)
-  }
-  return text
 }
 
 function caretAt(at: TextPosition): SelectionSnapshot {

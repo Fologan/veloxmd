@@ -691,9 +691,9 @@
   background: var(--veloxmd-table-row-hover);
 }
 
-.veloxmd-align-center { text-align: center; }
-.veloxmd-align-right { text-align: right; }
-.veloxmd-align-left { text-align: left; }
+.veloxmd-table .veloxmd-align-center { text-align: center; }
+.veloxmd-table .veloxmd-align-right { text-align: right; }
+.veloxmd-table .veloxmd-align-left { text-align: left; }
 
 /* ---- Image preview ---- */
 
@@ -890,10 +890,6 @@
 [data-action="heading-6"] { font-size: 0.8em; font-weight: 600; }
 
 /* ---- Overflow menu ---- */
-
-.veloxmd-toolbar-overflow {
-  display: none;
-}
 
 .veloxmd-toolbar-overflow-menu {
   inset-inline-end: 0;

@@ -324,7 +324,10 @@ export class ImageController {
     const text = this.host.getLines()[caret.line]
     if (text === undefined) return false
     const editing = this.editingImage()
-    const images = imagesIn(text).filter((image) => !(editing && editing.line === caret.line && editing.image.from === image.from))
+    const images = imagesIn(text)
+      .filter((image) => !(editing && editing.line === caret.line && editing.image.from === image.from))
+      // Por referencia solo es imagen si su etiqueta está definida: entonces está dibujada.
+      .filter((image) => image.kind !== 'reference' || this.elementOf({ line: caret.line, from: image.from, to: image.to }) !== null)
     const forward = e.key === 'ArrowRight'
     const adjacent = images.find((image) => (forward ? image.from === caret.offset : image.to === caret.offset))
     if (adjacent) {

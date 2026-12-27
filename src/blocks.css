@@ -102,6 +102,7 @@
 .hybrid-mode .live-line:not(.focused) .live-bullet {
   position: relative;
   color: transparent;
+  text-shadow: none;
 }
 
 .live-static .live-bullet::before,
@@ -119,6 +120,7 @@
   position: relative;
   width: 1.5em;
   color: transparent;
+  text-shadow: none;
   cursor: pointer;
   user-select: none;
 }
@@ -166,6 +168,7 @@
 .live-static .live-hr .syntax,
 .hybrid-mode .live-hr:not(.focused) .syntax {
   color: transparent;
+  text-shadow: none;
 }
 
 .hybrid-mode .live-hr.focused::after {
@@ -211,6 +214,7 @@
 .live-static .live-code-fence :is(.syntax, .live-code-lang),
 .hybrid-mode .live-code-fence:not(.focused) :is(.syntax, .live-code-lang) {
   color: transparent;
+  text-shadow: none;
 }
 
 .live-code-tools {
@@ -451,6 +455,7 @@
 :is(.live-static, .hybrid-mode):not(.live-properties-source) .live-frontmatter:not(.focused):is(.live-frontmatter-open, .live-frontmatter-close) .syntax {
   display: inline;
   color: transparent;
+  text-shadow: none;
 }
 
 :is(.live-static, .hybrid-mode):not(.live-properties-source) .live-frontmatter-close:not(.focused) {
@@ -568,6 +573,38 @@ mark.live-highlight-purple { background: var(--veloxmd-mark-purple) !important; 
   padding: 2px 8px;
   border: 1px dashed var(--veloxmd-border-bright);
   border-radius: 5px;
+}
+
+/* ---- Archivos dentro de la nota ---- */
+
+/* Los datos de una imagen incrustada (`data:…`): una pastilla, no megas de letras. */
+.live-embedded-data {
+  display: inline-block;
+  padding: 0 0.55em;
+  border: 1px solid var(--veloxmd-border-bright);
+  border-radius: 999px;
+  background: var(--veloxmd-surface-2);
+  color: var(--veloxmd-text-muted);
+  font-family: inherit;
+  font-size: 0.78em;
+  font-style: normal;
+  font-weight: 600;
+  line-height: 1.6;
+  text-indent: 0;
+  white-space: nowrap;
+  cursor: default;
+  user-select: none;
+}
+
+/* La línea que la define, al pie de la nota: discreta. */
+.live-embedded-def.live-line {
+  color: var(--veloxmd-text-muted);
+  font-size: 0.9em;
+}
+
+/* Leyendo no hace falta: la imagen ya se ve donde se usa. */
+.live-static .live-embedded-def.live-line {
+  display: none;
 }
 
 .live-embed-view {

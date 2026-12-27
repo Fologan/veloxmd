@@ -9,7 +9,7 @@
 // - Se cierra al perder el foco, al salir el cursor del contexto o con Esc.
 // =============================================================================
 
-import { listenOutside, winOf } from '../../dom-env.js'
+import { listenOutside, raiseMenu, winOf } from '../../dom-env.js'
 import { COLOR_SYMBOLS } from '../../inline-engine.js'
 import type { HighlightColor } from '../../types.js'
 import {
@@ -288,6 +288,7 @@ export class CompletionController {
     this.offOutside = [
       listenOutside(host.root, 'document', 'selectionchange', this.onSelectionChange),
       listenOutside(host.root, 'document', 'mousedown', this.onDocumentPointer, true),
+      listenOutside(host.root, 'document', 'scroll', this.onScroll, true),
     ]
   }
 
@@ -566,6 +567,7 @@ export class CompletionController {
     // Que el clic no robe el foco al editor (si no, se cerraría antes de aplicar).
     menu.addEventListener('mousedown', (event) => event.preventDefault())
     this.host.wrapper.appendChild(menu)
+    raiseMenu(menu)
     this.menu = menu
     return menu
   }
@@ -591,16 +593,20 @@ export class CompletionController {
     return el
   }
 
+  /** El menú va con el cursor, no con la página. */
+  private onScroll = (event: Event): void => {
+    if (this.menu && event.target !== this.menu) this.position(this.menu)
+  }
+
   private position(menu: HTMLElement): void {
     const caret = this.host.caretRect()
     if (!caret) return
-    const box = this.host.wrapper.getBoundingClientRect()
-    menu.style.left = `${caret.left - box.left + this.host.wrapper.scrollLeft}px`
-    menu.style.top = `${caret.bottom - box.top + this.host.wrapper.scrollTop + MENU_GAP}px`
+    menu.style.left = `${caret.left}px`
+    menu.style.top = `${caret.bottom + MENU_GAP}px`
     // Si no cabe debajo del cursor, encima.
     const height = menu.offsetHeight
     if (height && caret.bottom + MENU_GAP + height > winOf(this.host.root).innerHeight && caret.top - MENU_GAP - height >= 0) {
-      menu.style.top = `${caret.top - box.top + this.host.wrapper.scrollTop - MENU_GAP - height}px`
+      menu.style.top = `${caret.top - MENU_GAP - height}px`
     }
   }
 

@@ -5,7 +5,11 @@
 // - Las coincidencias vacías (`x*`, `^`) se saltan: no hay nada que seleccionar.
 // - "Palabra completa" se comprueba a mano con letras y números Unicode, así
 //   funciona igual con texto literal y con regex, y entiende tildes y eñes.
+// - Los datos de una imagen incrustada (`data:…;base64,…`) no se buscan: la
+//   línea se mira por los trozos que se leen, antes y después de ellos.
 // =============================================================================
+
+import { readablePieces } from '../images/payload.js'
 
 export interface SearchOptions {
   caseSensitive: boolean
@@ -57,7 +61,8 @@ function isWholeWord(text: string, from: number, to: number): boolean {
   return !isWordAt(text, from - 1) && !isWordAt(text, to)
 }
 
-function lineMatches(text: string, line: number, pattern: RegExp, wholeWord: boolean, out: SearchMatch[], limit: number): void {
+/** Coincidencias en `text`, que empieza en la columna `offset` de su línea. */
+function pieceMatches(text: string, offset: number, line: number, pattern: RegExp, wholeWord: boolean, out: SearchMatch[], limit: number): void {
   pattern.lastIndex = 0
   while (out.length < limit) {
     const found = pattern.exec(text)
@@ -69,9 +74,21 @@ function lineMatches(text: string, line: number, pattern: RegExp, wholeWord: boo
       if (pattern.lastIndex > text.length) return
       continue
     }
-    out.push({ line, from, to })
+    out.push({ line, from: from + offset, to: to + offset })
     pattern.lastIndex = to
   }
+}
+
+function lineMatches(text: string, line: number, pattern: RegExp, wholeWord: boolean, out: SearchMatch[], limit: number): void {
+  const pieces = readablePieces(text)
+  if (!pieces) return pieceMatches(text, 0, line, pattern, wholeWord, out, limit)
+  for (const { from, to } of pieces) pieceMatches(text.slice(from, to), from, line, pattern, wholeWord, out, limit)
+}
+
+/** El trozo de `text` que se lee alrededor de la columna `at`, y dónde empieza. */
+function pieceAt(text: string, at: number): { text: string; offset: number } {
+  const piece = readablePieces(text)?.find(({ from, to }) => at >= from && at <= to)
+  return piece ? { text: text.slice(piece.from, piece.to), offset: piece.from } : { text, offset: 0 }
 }
 
 /** Todas las coincidencias, en orden de documento (como mucho `limit`). */
@@ -123,10 +140,11 @@ export function replacementFor(
   if (!options.regex) return template
   const pattern = compileQuery(query, options)
   if (!pattern) return template
-  const text = lines[match.line] ?? ''
-  pattern.lastIndex = match.from
+  const { text, offset } = pieceAt(lines[match.line] ?? '', match.from)
+  const from = match.from - offset
+  pattern.lastIndex = from
   let found = pattern.exec(text)
-  while (found && found.index < match.from) found = pattern.exec(text)
-  if (!found || found.index !== match.from || found.index + found[0].length !== match.to) return template
+  while (found && found.index < from) found = pattern.exec(text)
+  if (!found || found.index !== from || found.index + found[0].length !== match.to - offset) return template
   return expandReplacement(template, found)
 }

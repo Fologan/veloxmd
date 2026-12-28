@@ -12,8 +12,9 @@
 // Cada comando recibe `TextState` y devuelve `TextEdit | null`.
 // =============================================================================
 
-import { applyEdit, inFencedCode, LINE_PREFIX } from './rules.js'
+import { applyEdit, inFencedCode, LINE_PREFIX, quoteDepth, splitQuote } from './rules.js'
 import { COLOR_SYMBOLS, HIGHLIGHT_COLORS } from '../../inline-engine.js'
+import { cellsOf } from '../tables/text/index.js'
 import type { HighlightColor } from '../../types.js'
 import type { TextChange, TextEdit, TextState } from './types.js'
 
@@ -108,20 +109,20 @@ function lineChanges(state: TextState, lines: Line[], changes: TextChange[]): Te
 export function composeEdits(doc: string, first: TextEdit, second: TextEdit | null): TextEdit {
   if (!second || !second.changes.length) return first
   const middle = applyEdit(doc, first)
-  const final = applyEdit(middle, second)
-  let start = 0
-  while (start < doc.length && start < final.length && doc[start] === final[start]) start++
-  let endOld = doc.length
-  let endNew = final.length
-  while (endOld > start && endNew > start && doc[endOld - 1] === final[endNew - 1]) {
-    endOld--
-    endNew--
+  return { changes: [changeBetween(doc, applyEdit(middle, second))], anchor: second.anchor, head: second.head }
+}
+
+/** El único cambio que lleva de `before` a `after`. */
+export function changeBetween(before: string, after: string): TextChange {
+  let from = 0
+  while (from < before.length && from < after.length && before[from] === after[from]) from++
+  let to = before.length
+  let end = after.length
+  while (to > from && end > from && before[to - 1] === after[end - 1]) {
+    to--
+    end--
   }
-  return {
-    changes: [{ from: start, to: endOld, insert: final.slice(start, endNew) }],
-    anchor: second.anchor,
-    head: second.head,
-  }
+  return { from, to, insert: after.slice(from, end) }
 }
 
 type Prefix = [string, string, string | undefined, string | undefined, string | undefined, string | undefined, string | undefined]
@@ -676,12 +677,17 @@ export function insertTable(state: TextState, table = EMPTY_TABLE): TextEdit {
   // Con bordes dibujados la primera fila es el marco: la celda está en la siguiente.
   const cell = Math.max(0, table.search(/[|│║]/)) + 2
   const lines = linesOf(state.doc)
-  const line = lines[lineIndexAt(lines, state.head)]
+  const index = lineIndexAt(lines, state.head)
+  const line = lines[index]
+  // Pegada a otra tabla, las dos serían una.
+  const gap = (beside?: { text: string }) => (beside && cellsOf(beside.text).length ? '\n' : '')
+  const after = gap(lines[index + 1])
   if (!line.text.trim()) {
-    return edit([{ from: line.from, to: line.to, insert: table }], line.from + cell)
+    const before = gap(lines[index - 1])
+    return edit([{ from: line.from, to: line.to, insert: before + table + after }], line.from + before.length + cell)
   }
   const at = line.to
-  return edit([{ from: at, to: at, insert: `\n\n${table}` }], at + 2 + cell)
+  return edit([{ from: at, to: at, insert: `\n\n${table}${after}` }], at + 2 + cell)
 }
 
 /** Siguiente número de nota al pie libre. */
@@ -710,9 +716,10 @@ export function insertFootnote(state: TextState): TextEdit {
 // Bloque 3 — listas: mover con hijos y renumerar
 // -----------------------------------------------------------------------------
 
+/** Columnas de la sangría de `text`; dentro de una cita, las que hay tras el `>`. */
 function indentWidth(text: string): number {
   let width = 0
-  for (const char of /^[ \t]*/.exec(text)![0]) width += char === '\t' ? 4 - (width % 4) : 1
+  for (const char of /^[ \t]*/.exec(splitQuote(text)[1])![0]) width += char === '\t' ? 4 - (width % 4) : 1
   return width
 }
 
@@ -739,6 +746,126 @@ function listBlock(texts: string[], index: number): { from: number; to: number }
     to = n
   }
   return { from: index, to }
+}
+
+interface ListItem {
+  /** Su sangría, sin la cita. */
+  lead: string
+  /** `- `, `10. `… */
+  marker: string
+  number?: string
+  /** Columna de su marcador. */
+  width: number
+  /** Columna de su texto: desde ahí, lo de debajo cuelga de él. */
+  column: number
+}
+
+function listItem(text: string): ListItem | null {
+  const [, lead, marked, marker, number] = prefixOf(splitQuote(text)[1])
+  if (!marked || lead.includes('>')) return null
+  const width = indentWidth(text)
+  return { lead, marker: marker!, number, width, column: width + marker!.length }
+}
+
+/** `lead` con `width` columnas, conservando de él lo que se pueda. */
+function resizeLead(lead: string, width: number): string {
+  let kept = lead
+  while (indentWidth(kept) > width) kept = kept.slice(0, -1)
+  return kept + ' '.repeat(width - indentWidth(kept))
+}
+
+/**
+ * Los elementos de encima de la línea `index` que siguen abiertos en ella, del
+ * más cercano al más de fuera: cada uno está menos sangrado que el anterior.
+ */
+function openItems(texts: string[], index: number): ListItem[] {
+  const depth = quoteDepth(texts[index])
+  const open: ListItem[] = []
+  for (let n = index - 1; n >= 0 && quoteDepth(texts[n]) === depth; n--) {
+    const item = listItem(texts[n])
+    if (item && item.width < (open[open.length - 1]?.width ?? Infinity)) open.push(item)
+    if (!item && splitQuote(texts[n])[1].trim() && indentWidth(texts[n]) === 0) break
+  }
+  return open
+}
+
+/**
+ * `Tab` / `Mayús+Tab` en un elemento de lista (o en varios seleccionados): lo
+ * cuelga del que tiene encima, con la sangría justa para ello, o lo saca al
+ * nivel de aquel del que cuelga. El cursor no se mueve de su letra. Con
+ * `renumber`, su número pasa a ser el que toca en el nuevo sitio (los de
+ * después los pone `withRenumber`). `null` si no aplica.
+ */
+export function indentListItem(state: TextState, reverse: boolean, renumber = true): TextEdit | null {
+  const lines = linesOf(state.doc)
+  const texts = lines.map((line) => line.text)
+  const [first, last] = selectedLineRange(state, lines)
+  if (!listItem(texts[first]) || inFencedCode(texts, first)) return null
+  let index = first
+  // De lo seleccionado, manda el primero que se pueda sacar.
+  if (reverse) while (index <= last && !listItem(texts[index])?.width) index++
+  const own = index <= last ? listItem(texts[index]) : null
+  if (!own) return null
+
+  const open = openItems(texts, index)
+  const at = open.findIndex((item) => item.column <= own.width)
+  let lead: string
+  /** El que queda justo delante en su nuevo nivel; `null` si es el primero, y sin definir si su número no cambia. */
+  let before: ListItem | null | undefined
+  if (reverse) {
+    const parent = open[at] ?? open.find((item) => item.width < own.width)
+    if (!parent) lead = own.lead.startsWith('\t') ? own.lead.slice(1) : own.lead.slice(Math.min(own.marker.length, own.width))
+    else if (own.width - parent.width > Math.max(4, parent.marker.length)) lead = resizeLead(parent.lead, parent.column)
+    else {
+      lead = parent.lead
+      before = parent
+    }
+  } else {
+    const siblings = at === -1 ? open : open.slice(0, at)
+    const parent = siblings.pop()
+    const child = siblings.pop()
+    if (!parent) lead = own.lead + ' '.repeat(own.marker.length)
+    else {
+      before = child && child.width >= parent.column ? child : null
+      lead = before?.lead ?? parent.lead + ' '.repeat(parent.marker.length)
+    }
+  }
+
+  const changes: TextChange[] = []
+  const setLead = (n: number, from: string, to: string) => {
+    const [quote] = splitQuote(texts[n])
+    const start = lines[n].from + quote.length
+    // El primer espacio tras `>` es de la cita: sin él, la sangría se quedaría corta.
+    const gap = quote.endsWith('>') && to ? ' ' : ''
+    const same = !gap && to.startsWith(from) ? from.length : !gap && from.startsWith(to) ? to.length : 0
+    changes.push({ from: start + same, to: start + from.length, insert: gap + to.slice(same) })
+  }
+  const setNumber = (n: number, item: ListItem, number: number) => {
+    const from = lines[n].from + splitQuote(texts[n])[0].length + item.lead.length
+    if (item.number !== String(number)) changes.push({ from, to: from + item.number!.length, insert: String(number) })
+  }
+
+  setLead(index, own.lead, lead)
+  if (renumber && own.number && before !== undefined) setNumber(index, own, before?.number ? Number(before.number) + 1 : 1)
+  const shift = indentWidth(lead) - own.width
+  const depth = quoteDepth(texts[index])
+  for (let n = index + 1; n <= last; n++) {
+    const [quote, rest] = splitQuote(texts[n])
+    if (!rest.trim() || quoteDepth(quote) !== depth) continue
+    const from = /^[ \t]*/.exec(rest)![0]
+    setLead(n, from, resizeLead(from, Math.max(0, indentWidth(from) + shift)))
+  }
+  if (reverse && renumber) {
+    // Los hermanos que quedan detrás pasan a colgar de él: otra cuenta.
+    for (let n = last + 1; n < texts.length; n++) {
+      const item = listItem(texts[n])
+      if (!splitQuote(texts[n])[1].trim() || quoteDepth(texts[n]) !== depth || indentWidth(texts[n]) < own.width) break
+      if (item?.width !== own.width) continue
+      if (item.number) setNumber(n, item, 1)
+      break
+    }
+  }
+  return edit(changes, mapPos(changes, state.anchor), mapPos(changes, state.head))
 }
 
 /** Marcador del elemento siguiente al de `text`: número + 1 y casilla vacía si es tarea. */
@@ -867,11 +994,12 @@ export function renumberList(doc: string, pos: number, anchor = pos, head = pos)
   if (!own[4] && !(at > 0 && prefixOf(texts[at - 1])[4]) && !(at + 1 < texts.length && prefixOf(texts[at + 1])[4])) return null
   if (inFencedCode(texts, at)) return null
 
-  // Sube hasta el inicio de la lista (línea vacía o texto sin sangría que no sea elemento).
+  // Sube hasta el inicio de la lista (línea vacía, otra cita o texto sin sangría que no sea elemento).
+  const depth = quoteDepth(texts[at])
   let start = at
   while (start > 0) {
     const text = texts[start - 1]
-    if (!text.trim()) break
+    if (!text.trim() || quoteDepth(text) !== depth) break
     if (!isItem(text) && indentWidth(text) === 0) break
     start--
   }
@@ -879,7 +1007,7 @@ export function renumberList(doc: string, pos: number, anchor = pos, head = pos)
   const counters: Array<{ width: number; next: number }> = []
   for (let n = start; n < texts.length; n++) {
     const text = texts[n]
-    if (!text.trim()) break
+    if (!text.trim() || quoteDepth(text) !== depth) break
     const match = prefixOf(text)
     if (!match[2]) {
       if (indentWidth(text) === 0) break

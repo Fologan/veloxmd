@@ -8,7 +8,7 @@ A Markdown editor that renders **in place, as you type**. No split view: the lin
 - Save a note and its pictures as **one PNG** that opens as Markdown again.
 - Fast: about 5 ms per key in a normal note, and still usable at 1 MB.
 
-[Demo](https://veloxmd.vercel.app) · [Changelog](CHANGELOG.md)
+[Demo](https://fastmd.fologan.com) · [Changelog](CHANGELOG.md)
 
 ## Install
 
@@ -82,6 +82,7 @@ Everything is optional.
 | `editable` | `true` | `false` to only read, select and copy |
 | `direction` | `'ltr'` | `'rtl'` for Arabic, Hebrew… |
 | `smartLists`, `autoPairBrackets`, `autoPairMarkdown`, `convertHtml`, `foldHeadings`, `foldIndent` | `true` | Typing and folding behavior |
+| `tables` | `'aligned'` | `'text'` to edit tables as the text they are, without lining up their columns on every change |
 | `comfort` | | `lineNumbers`, `readableLineLength`, `indentGuides`, `activeLine`, `tabSize`, `useTab`… |
 | `spellChecker` | | `'browser'`, or an object with `check`, `suggest` and `addWord` |
 | `contextMenu` | `true` | Right-click menu |

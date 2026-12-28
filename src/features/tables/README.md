@@ -17,6 +17,8 @@ Esta carpeta contiene todo el comportamiento propio de tablas:
 - `ops.ts`: operaciones puras sobre `TableModel` (filas, columnas, alineación, orden natural, rangos, pegar bloques TSV/Markdown/HTML) y formato alineado.
 - `actions.ts`: API por posición (`tableActionsAt`, `tableActionsAtCell`) para menús y paletas; funciona en `source` y `hybrid`, enfocada o no.
 - `interaction-styles.ts`: estilos inyectados de la selección de celdas, asas y botones "+".
+- `html-grid.ts`: la rejilla de una `<table>` HTML, con sus `colspan` y `rowspan`.
+- `text/`: la tabla como texto. `cells.ts` encuentra las celdas de una línea; `keep-cells.ts` ajusta cada cambio para que no rompa ninguna; `keys.ts` son las teclas y el ratón de `tables: 'text'`.
 
 La vista `source` nunca monta el overlay HTML. Conserva el dibujo textual real
 y usa la calibración de RATIO: 14 px, `line-height: 1.5`, ligaduras y kerning
@@ -28,6 +30,30 @@ atenuación del separador pertenecen únicamente a `hybrid`.
 El botón Table abre un menú contextual de tamaño constante, independiente del número de columnas. El caret determina la celda activa; desde el menú se selecciona su fila, su columna o la tabla completa. Insertar arriba/abajo o antes/después opera respecto de esa selección, y los cuatro botones de alineación aplican el formato al alcance seleccionado. No se añaden controles ni overlays dentro del Markdown.
 
 VeloxMD conserva el cálculo puro y la edición Markdown. Zafiro sólo instancia el editor y reenvía el evento de carga de fuentes mediante `refreshTableFontMetrics()`; la feature no conoce Tauri, vaults, backlinks, búsqueda, SQLite, memoria ni embeddings.
+
+## Dos maneras de editar
+
+La opción `tables` del editor decide qué pasa al escribir en una tabla. Se puede cambiar con `setOptions`.
+
+| | `'aligned'` (por defecto) | `'text'` |
+| --- | --- | --- |
+| Al entrar | Alinea la tabla entera | No cambia nada |
+| Al escribir | Vuelve a alinear en cada cambio | Solo cambia el texto escrito |
+| Dos editores en la misma tabla | Se pisan | Cada cambio es pequeño y se puede juntar |
+| Fila más ancha que la página | El texto se desplaza de lado | La fila sigue debajo |
+| Quién lo lleva | `controller.ts` | `text/keys.ts`; el controlador no se activa |
+
+En `'text'`, Tab, Enter, las flechas, Inicio y Fin van de celda en celda, y el clic lleva a la más cercana. El menú, las asas y los `+` sí reescriben la tabla, pero solo cuando se usan.
+
+En los dos modos, todo cambio pasa por `keepCells` antes de llegar al documento:
+
+- Escribir, borrar, pegar o reemplazar sobre varias celdas las vacía y deja sus barras y los guiones.
+- Una `|` pegada en una celda entra como `\|`, y se borra entera. Escrita a mano abre otra celda, para poder hacer tablas tecleando.
+- Lo pegado en una celda queda en una línea. Los datos de una imagen van al final de la nota.
+- Un formato o un enlace sobre varias celdas se pone en cada una.
+- Las celdas que pasan de las del encabezado y la sangría de una lista viajan en el modelo (`extras` y `margin`), así que ninguna operación las pierde.
+
+Límite conocido: dos tablas pegadas, sin una línea en blanco entre ellas, son un solo bloque para `findTableBlockRange`. En `'aligned'` se alinean como una.
 
 ## Dos salidas
 

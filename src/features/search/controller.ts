@@ -7,6 +7,7 @@
 //   Sin esa API el panel funciona igual, solo que sin resaltar.
 // - "Reemplazar todas" es un único `host.replaceRanges`: un solo paso de deshacer.
 // - Enter = siguiente, Mayús+Enter = anterior, Esc cierra y devuelve el foco.
+// - Tras reemplazar se sigue en el panel, y ahí Ctrl+Z deshace lo reemplazado.
 // =============================================================================
 
 import { visibleTop } from '../../caret-scroll.js'
@@ -41,6 +42,8 @@ export interface SearchHost {
   select(from: SearchPosition, to: SearchPosition): void
   /** Reemplaza varios rangos en UNA operación de deshacer; sin solaparse, en coordenadas del texto actual. */
   replaceRanges(ranges: Array<{ from: SearchPosition; to: SearchPosition; text: string }>): void
+  /** Deshace el último paso. */
+  undo(): void
   focusEditor(): void
 }
 
@@ -145,6 +148,8 @@ export class SearchController {
   private revealed = false
   private invalid = false
   private opened = false
+  /** Reemplazos hechos desde que se escribió por última vez en el panel: los que Ctrl+Z deshace ahí. */
+  private replaced = 0
   private timer: ReturnType<typeof setTimeout> | null = null
 
   constructor(
@@ -216,6 +221,9 @@ export class SearchController {
     this.setReplaceVisible(false)
 
     this.findInput.addEventListener('input', () => this.recompute({ fromSelection: true }))
+    this.panel.addEventListener('input', () => {
+      this.replaced = 0
+    })
     this.panel.addEventListener('keydown', (event) => this.onKeyDown(event))
   }
 
@@ -226,6 +234,7 @@ export class SearchController {
     if (!this.opened) {
       this.host.wrapper.appendChild(this.panel)
       this.opened = true
+      this.replaced = 0
       const view = winOf(this.host.wrapper)
       view.addEventListener('scroll', this.place, { capture: true, passive: true })
       view.addEventListener('resize', this.place)
@@ -313,7 +322,7 @@ export class SearchController {
     if (!match) return
     const lines = this.host.getLines()
     const text = replacementFor(lines, match, this.findInput.value, this.options, this.replaceInput.value)
-    this.host.replaceRanges([{ from: { line: match.line, offset: match.from }, to: { line: match.line, offset: match.to }, text }])
+    this.replace([{ from: { line: match.line, offset: match.from }, to: { line: match.line, offset: match.to }, text }])
     this.recompute({ anchor: { line: match.line, offset: match.from + text.length } })
     if (this.current >= 0) this.reveal()
   }
@@ -323,7 +332,7 @@ export class SearchController {
     const query = this.findInput.value
     const all = findMatches(lines, query, this.options)
     if (!all.length) return
-    this.host.replaceRanges(
+    this.replace(
       all.map((match) => ({
         from: { line: match.line, offset: match.from },
         to: { line: match.line, offset: match.to },
@@ -334,6 +343,19 @@ export class SearchController {
   }
 
   // ---------------------------------------------------------------------------
+
+  private replace(ranges: Parameters<SearchHost['replaceRanges']>[0]): void {
+    this.keepingFocus(() => this.host.replaceRanges(ranges))
+    this.replaced++
+  }
+
+  /** El editor se queda el foco al escribir o seleccionar en él: si estaba en el panel, vuelve. */
+  private keepingFocus(run: () => void): void {
+    const doc = docOf(this.host.root)
+    const focused = doc.activeElement
+    run()
+    if (focused instanceof HTMLElement && this.panel.contains(focused) && doc.activeElement !== focused) focused.focus({ preventScroll: true })
+  }
 
   private onKeyDown(event: KeyboardEvent): void {
     if (event.isComposing) return
@@ -357,6 +379,13 @@ export class SearchController {
       event.preventDefault()
       event.stopPropagation()
       this.open({ replace: key === 'h' })
+      return
+    }
+    if (command && key === 'z' && !event.shiftKey && this.replaced) {
+      event.preventDefault()
+      this.replaced--
+      this.keepingFocus(() => this.host.undo())
+      this.recompute({ fromSelection: true })
       return
     }
     if (key === 'f3' || (command && key === 'g')) {
@@ -460,11 +489,8 @@ export class SearchController {
   private reveal(): void {
     const match = this.matches[this.current]
     if (!match) return
-    const doc = docOf(this.host.root)
-    const focused = doc.activeElement
-    this.host.select({ line: match.line, offset: match.from }, { line: match.line, offset: match.to })
+    this.keepingFocus(() => this.host.select({ line: match.line, offset: match.from }, { line: match.line, offset: match.to }))
     this.revealed = true
-    if (focused instanceof HTMLElement && this.panel.contains(focused) && doc.activeElement !== focused) focused.focus()
   }
 
   private render(): void {

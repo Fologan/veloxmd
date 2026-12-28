@@ -68,6 +68,7 @@ export function renderTableText(
   const safeBorderKey: TableBorderKey = borderKey in TABLE_BORDERS ? borderKey as TableBorderKey : 'markdown'
   const border = TABLE_BORDERS[safeBorderKey]
   const isMarkdown = safeBorderKey === 'markdown'
+  const margin = table.margin ?? ''
 
   const measuredWidths = new Array<number>(columnCount).fill(3)
   const gridSafe = new Array<boolean>(columnCount).fill(true)
@@ -112,11 +113,11 @@ export function renderTableText(
         ? [border.ml, border.mc, border.mr]
         : [border.bl, border.bc, border.br]
     const fill = position === 'top' ? border.t : position === 'mid' ? border.m : border.b
-    return left + colSpans.map(span => fill.repeat(span - 1)).join(middle) + right
+    return margin + left + colSpans.map(span => fill.repeat(span - 1)).join(middle) + right
   }
 
   const markdownRule = (): string => {
-    let line = '|'
+    let line = `${margin}|`
     for (let column = 0; column < columnCount; column++) {
       const interior = colSpans[column] - 1
       const alignment = table.colAligns[column] ?? 'left'
@@ -131,7 +132,7 @@ export function renderTableText(
 
   const buildRow = (cells: string[], rowIndex: number): string => {
     const lineIndex = lines.length
-    let line = border.v
+    let line = margin + border.v
     let previousAnchor = 0
     for (let column = 0; column < columnCount; column++) {
       const raw = String(cells[column] ?? '')
@@ -169,6 +170,17 @@ export function renderTableText(
       })
       line += border.v
       previousAnchor = targetAnchor
+    }
+    // Las que pasan del encabezado no tienen columna con la que alinearse.
+    for (let column = columnCount; column < cells.length; column++) {
+      const text = String(cells[column] ?? '')
+      const start = line.length + 1
+      const end = start + text.length
+      line += ` ${text} ${border.v}`
+      cellMap.push({
+        row: rowIndex, col: column, li: lineIndex, start, end, textStart: start, textEnd: end,
+        w: measurer.displayWidth(text), abs: 0, absEnd: 0, absTextStart: 0, absTextEnd: 0,
+      })
     }
     return line
   }

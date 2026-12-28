@@ -53,7 +53,8 @@ const ACTIONS: Record<string, (e: any, labels: ToolbarLabels) => void> = {
   'code-inline': (e, labels) => e.toggleInline('`', '`', labels.text),
   link:          e => e.runCommand('editor:insert-link'),
   image:         e => e.runCommand('editor:insert-image'),
-  table:         e => e.insertTable(TABLE_DEFAULT_TEMPLATE),
+  // Dibujada con líneas solo si el editor las mantiene alineadas.
+  table:         e => e.insertTable(e.getSettings().tables === 'text' ? undefined : TABLE_DEFAULT_TEMPLATE),
   hr:            e => e.runCommand('editor:insert-horizontal-rule'),
   ul:            e => e.toggleBlock('- '),
   ol:            e => e.toggleBlock('1. '),
@@ -70,7 +71,11 @@ const ACTIONS: Record<string, (e: any, labels: ToolbarLabels) => void> = {
   ),
 }
 
+/** Los que hacen un bloque: no caben en la celda de una tabla. */
+const BLOCKS = ['heading', ...HEADING_LEVELS.map((level) => `heading-${level}`), 'hr', 'ul', 'ol', 'task', 'blockquote', 'code-block', 'details']
+
 export class Toolbar {
+  private blocksAllowed = true
   private bar: HTMLElement
   private overflow: HTMLElement
   private overflowMenu: HTMLElement
@@ -150,12 +155,26 @@ export class Toolbar {
     return this.bar
   }
 
+  /** Enciende o apaga los botones que hacen un bloque, según quepa donde está el cursor. */
+  allowBlocks(allowed: boolean): void {
+    if (allowed === this.blocksAllowed) return
+    this.blocksAllowed = allowed
+    if (!allowed) this.closeAll()
+    // También los que están en el menú «⋯», que son copias.
+    for (const button of this.bar.querySelectorAll<HTMLElement>('[data-action]')) {
+      if (!BLOCKS.includes(button.dataset.action!)) continue
+      if (allowed) button.removeAttribute('aria-disabled')
+      else button.setAttribute('aria-disabled', 'true')
+    }
+  }
+
   // ---------------------------------------------------------------------------
 
   private onMouseDown = (e: MouseEvent) => {
     const btn = (e.target as Element).closest('[data-action]') as HTMLElement | null
     if (!btn || e.button !== 0) return
     e.preventDefault()
+    if (btn.getAttribute('aria-disabled') === 'true') return
 
     const action = btn.dataset.action!
 

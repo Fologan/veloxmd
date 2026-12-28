@@ -1,6 +1,6 @@
 {
   "name": "veloxmd",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Markdown editor that renders in place as you type. Live preview, tables, folding, multi-cursor, wikilinks. Vanilla TypeScript, zero dependencies.",
   "type": "module",
   "main": "./dist/index.cjs",
@@ -57,7 +57,7 @@
   "bugs": {
     "url": "https://github.com/Fologan/veloxmd/issues"
   },
-  "homepage": "https://veloxmd.vercel.app",
+  "homepage": "https://fastmd.fologan.com",
   "devDependencies": {
     "happy-dom": "^20.8.9",
     "tsup": "^8.0.0",

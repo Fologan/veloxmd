@@ -40,6 +40,7 @@ import {
   newlineIndentOnly,
   normalizeTypedText,
   pasteUrl,
+  quoteLines,
   skipClosing,
   wrapSelection,
   clearFormatting,
@@ -54,6 +55,9 @@ import {
   moveListBlock,
   pasteLinesAbove,
   multiCursorEdit,
+  changeBetween,
+  editAtCarets,
+  formatAtCarets,
   allOccurrences,
   nextOccurrence,
   wordRangeAt,
@@ -68,7 +72,9 @@ import {
   transposeChars,
   withRenumber,
   type DeleteUnit,
+  type Caret,
   type InlineKind,
+  type MultiEdit,
   type MultiOp,
   type TextChange,
   type TextEdit,
@@ -97,6 +103,7 @@ import {
   embedLinked,
   extractEmbedded,
   guardPayloads,
+  filesFromTransfer,
   handleFilePaste,
   imageElementPosition,
   imagesIn,
@@ -158,6 +165,8 @@ export interface EditorHistory {
 /** Comandos que, tras escribir, abren las sugerencias. */
 const SUGGESTING: ReadonlySet<string> = new Set(['editor:insert-wikilink', 'editor:insert-embed', 'editor:insert-tag'])
 const TABLE_COMMAND = 'editor:table-'
+/** Comandos que ponen o quitan un formato: con varios cursores, en todos. */
+const FORMAT_COMMAND = /^editor:toggle-(bold|italics|underline|strikethrough|highlight|code|inline-math|comments)/
 
 /** Marcas de `toggleInline` que se resuelven con los comandos de formato. */
 const INLINE_KINDS: Record<string, InlineKind> = {
@@ -201,6 +210,25 @@ export interface EditorSettings {
   spellcheck: boolean
   /** Sentido del texto. Por defecto, `ltr`. */
   direction: 'ltr' | 'rtl'
+  /**
+   * Cómo se edita una tabla. `aligned` (por defecto): sus columnas se alinean
+   * al entrar y con cada tecla. `text`: es texto como lo demás; solo cambia lo
+   * que se escribe, y las teclas llevan el cursor de celda en celda.
+   */
+  tables: 'aligned' | 'text'
+}
+
+/** De dónde viene una edición: `guardEdit` la mira antes de aplicarla. */
+export interface EditSource {
+  kind: EditKind
+  /** Va en todos los cursores a la vez. */
+  repeated?: boolean
+  /** La hace un comando (negrita, una lista…) sobre este estado. */
+  command?: TextState
+  /** Es un reemplazo del panel de buscar. */
+  replaced?: boolean
+  /** Entra un texto de fuera: pegado, soltado o con `insert`. */
+  pasted?: boolean
 }
 
 const DEFAULT_SETTINGS: EditorSettings = {
@@ -213,6 +241,7 @@ const DEFAULT_SETTINGS: EditorSettings = {
   foldIndent: true,
   spellcheck: true,
   direction: 'ltr',
+  tables: 'aligned',
 }
 
 /** Guarda y devuelve los pliegues de cada documento (`open(text, key)`). */
@@ -314,7 +343,7 @@ export class LiveEditor {
   private readonly history = new History()
   /** Selección justo antes de que el navegador escriba por su cuenta (tablas, composición). */
   private selectionBeforeInput: SelectionSnapshot | null = null
-  private composing = false
+  protected composing = false
   private compositionStart: { lines: string[]; selection: SelectionSnapshot | null } | null = null
   /** Texto copiado sin selección (líneas enteras): se pega por encima de la línea. */
   private linewiseCopy: string | null = null
@@ -322,7 +351,7 @@ export class LiveEditor {
   private statsTimer: ReturnType<typeof setTimeout> | null = null
   private settings: EditorSettings = DEFAULT_SETTINGS
   /** Última selección conocida: al volver al editor, el cursor sigue ahí. */
-  private remembered: SelectionSnapshot | null = null
+  protected remembered: SelectionSnapshot | null = null
   /** El foco está fuera del editor. */
   private away = true
   private blurCallback: (() => void) | null = null
@@ -340,7 +369,7 @@ export class LiveEditor {
   private readonly commands: NonNullable<EditorOptions['commands']>
   private spelling: SpellingController | null = null
   /** Cursores extra (offsets planos); el principal es la selección del navegador. */
-  private extraCursors: number[] = []
+  protected extraCursors: number[] = []
   private links: LinkController | null = null
   private images: ImageController | null = null
   private comfort: ComfortController | null = null
@@ -566,8 +595,9 @@ export class LiveEditor {
           if (!changes.length) return
           const last = changes.reduce((a, b) => (a.from > b.from ? a : b))
           const end = mapThrough(changes, last.to)
-          this.applyTextEdit({ changes, anchor: end, head: end })
+          this.applyTextEdit({ changes, anchor: end, head: end }, 'other', { replaced: true })
         },
+        undo: () => this.undo(),
         focusEditor: () => this.focusRoot(),
       },
       this.labels.search,
@@ -587,6 +617,7 @@ export class LiveEditor {
           const target = this.caretTarget()
           return target ? target.rect : null
         },
+        takesBlocks: () => this.takesBlocks(),
         replaceInLine: (line, from, to, text, cursor) => {
           const start = this._lineOffsetToFlat(line, from)
           const end = this._lineOffsetToFlat(line, to)
@@ -672,6 +703,7 @@ export class LiveEditor {
     // Sin edición también se puede llegar con el teclado, para leer, copiar y buscar.
     if (next.editable) root.removeAttribute('tabindex')
     else root.tabIndex = 0
+    root.classList.toggle('live-tables-text', next.tables === 'text')
     wrapper.classList.toggle('veloxmd-readonly', !next.editable)
     if (next.direction === 'rtl') wrapper.dir = 'rtl'
     else wrapper.removeAttribute('dir')
@@ -769,7 +801,12 @@ export class LiveEditor {
     if (this.hasFocus()) {
       this.restoreSelection(selection, 'none')
       this.syncFocus()
+      return
     }
+    // Al cambiar las líneas, el navegador deja su selección al principio del texto: sin ella, al volver el foco vale `remembered`.
+    if (this.saveSelection()) selectionOf(this.root)?.removeAllRanges()
+    this.away = true
+    this.syncToolbar()
   }
 
   private keepDocument(): void {
@@ -844,6 +881,11 @@ export class LiveEditor {
           if (type.startsWith('text/')) found.set(type, found.get(type) ?? await (await item.getType(type)).text())
           else if (type.startsWith('image/')) files.push(new File([await item.getType(type)], pastedImageName(type, undefined, undefined, this.labels.images.pastedImage), { type }))
         }
+      }
+      const plain = found.get('text/plain')
+      if (plain && this.isLiteralAtCaret()) {
+        this.pasteContent(plain)
+        return
       }
       if (files.length && this.saveAttachment && !found.has('text/plain')) {
         await this.insertWhenReady(saveFiles(files, this.saveAttachment))
@@ -962,7 +1004,7 @@ export class LiveEditor {
   /** Sustituye la selección por `text` y deja el cursor detrás. */
   insert(text: string): void {
     this.focusRoot()
-    this.replaceCurrentSelection(text)
+    this.replaceCurrentSelection(text, 'other', { pasted: true })
   }
 
   /** La selección en posiciones del texto; sin foco, la última que hubo. */
@@ -982,7 +1024,12 @@ export class LiveEditor {
     this.syncFocus()
   }
 
-  /** Aplica varios cambios como un solo paso de deshacer. Las posiciones son las del texto de antes. */
+  /**
+   * Aplica varios cambios como un solo paso de deshacer. Las posiciones son las
+   * del texto de antes. En una tabla se conservan sus celdas: de lo que pasa por
+   * encima de una barra se cambia solo el texto, y una barra o un salto de línea
+   * que se escriben en una celda se quedan dentro de ella.
+   */
   edit(changes: TextChange[], selection?: { anchor: number; head?: number }): boolean {
     if (!this.settings.editable) return false
     const current = this.getSelection()
@@ -1061,7 +1108,7 @@ export class LiveEditor {
     if (id === 'editor:insert-callout') return this.runRule((state) => insertCallout(state, blockTitle, blockContent))
     const pure = Object.hasOwn(ALL_COMMANDS, id) ? (ALL_COMMANDS as Record<string, (state: TextState) => TextEdit | null>)[id] : undefined
     if (pure) {
-      const done = this.runRule(pure)
+      const done = FORMAT_COMMAND.test(id) ? this.runInline(pure) : this.runRule(pure)
       if (SUGGESTING.has(id)) this.completion?.open()
       return done
     }
@@ -1158,7 +1205,7 @@ export class LiveEditor {
     // Formatos conocidos: se quitan si ya están y actúan sobre la palabra del cursor.
     const kind = INLINE_KINDS[`${before}${after}`]
     if (kind && this.runFormat(kind)) return
-    this.runRule(({ doc, anchor, head }) => {
+    this.runInline(({ doc, anchor, head }) => {
       const from = Math.min(anchor, head)
       const to = Math.max(anchor, head)
       if (from !== to && doc.slice(from - before.length, from) === before && doc.slice(to, to + after.length) === after) {
@@ -1265,6 +1312,49 @@ export class LiveEditor {
     return renderLineElement(line, index, (seg) => this.createNode(seg))
   }
 
+  /** Última palabra sobre una edición antes de aplicarla: la misma, otra, o `null` para no hacer nada. */
+  protected guardEdit(edit: TextEdit & { others?: number[] }, _source: EditSource): (TextEdit & { others?: number[] }) | null {
+    return edit
+  }
+
+  /** ¿Escriben estos cambios en la celda de una tabla? */
+  protected writesInTable(_changes: readonly TextChange[]): boolean {
+    return false
+  }
+
+  /**
+   * Lo que hace `rule` a lo elegido, celda a celda si son varias de una tabla.
+   * `undefined` si no es el caso.
+   */
+  protected editPerCell(_rule: (state: TextState) => TextEdit | null, _state: TextState): TextEdit | null | undefined {
+    return undefined
+  }
+
+  /** ¿Cabe un bloque (una lista, un encabezado…) donde está el cursor? En una celda, no. */
+  protected takesBlocks(): boolean {
+    return true
+  }
+
+  /** Una tecla para el bloque del cursor, después de las sugerencias, los cursores y los enlaces. `true` = consumida. */
+  protected handleBlockKey(_e: KeyboardEvent): boolean {
+    return false
+  }
+
+  /** Lo mismo, dicho por un teclado que no manda teclas (`inputType` de `beforeinput`). */
+  protected handleBlockInput(_inputType: string): boolean {
+    return false
+  }
+
+  /** Un clic que lleva el cursor a un sitio que el navegador no acierta. `true` = consumido. */
+  protected handleBlockMouseDown(_e: MouseEvent): boolean {
+    return false
+  }
+
+  /** El teclado va a componer una palabra, y la escribe él. */
+  protected beforeComposition(): void {
+    // Override in LiveEditorPlus
+  }
+
   // ---------------------------------------------------------------------------
   // Undo / Redo
   // ---------------------------------------------------------------------------
@@ -1310,7 +1400,7 @@ export class LiveEditor {
     return setFlatOffset(el, Math.max(0, Math.min(pos.offset, this.lines[pos.line]?.length ?? 0)))
   }
 
-  private saveSelection(): SelectionSnapshot | null {
+  protected saveSelection(): SelectionSnapshot | null {
     const sel = selectionOf(this.root)
     if (!sel || sel.rangeCount === 0 || !sel.anchorNode || !sel.focusNode) return null
     if (!this.root.contains(sel.anchorNode) || !this.root.contains(sel.focusNode)) return null
@@ -1399,18 +1489,18 @@ export class LiveEditor {
     }
   }
 
-  private replaceCurrentSelection(text: string, kind: EditKind = 'other'): boolean {
+  private replaceCurrentSelection(text: string, kind: EditKind = 'other', source: Partial<EditSource> = {}): boolean {
     const state = this.textState()
-    return state ? this.replaceFlatRange(Math.min(state.anchor, state.head), Math.max(state.anchor, state.head), text, kind) : false
+    return state ? this.replaceFlatRange(Math.min(state.anchor, state.head), Math.max(state.anchor, state.head), text, kind, source) : false
   }
-  private replaceFlatRange(startFlat: number, endFlat: number, text: string, kind: EditKind = 'other'): boolean {
+  private replaceFlatRange(startFlat: number, endFlat: number, text: string, kind: EditKind = 'other', source: Partial<EditSource> = {}): boolean {
     const length = this.getValue().length
     const from = Math.max(0, Math.min(startFlat, length))
     const to = Math.max(from, Math.min(endFlat, length))
     const insert = this.normalizeInputText(text)
     if (from === to && insert.length === 0) return false
     const at = from + insert.length
-    return this.applyTextEdit({ changes: [{ from, to, insert }], anchor: at, head: at }, kind)
+    return this.applyTextEdit({ changes: [{ from, to, insert }], anchor: at, head: at }, kind, source)
   }
 
   // ---------------------------------------------------------------------------
@@ -1458,12 +1548,15 @@ export class LiveEditor {
     }
     return { doc: this.getValue(), ...this.getSelection() }
   }
-  private applyTextEdit(edit: TextEdit, kind: EditKind = 'other', keepCursors = false): boolean {
+  protected applyTextEdit(edit: TextEdit, kind: EditKind = 'other', source: Partial<EditSource> = {}): boolean {
     if (!this.settings.editable && edit.changes.length) return false
-    if (!keepCursors) this.clearCursors()
-    const { lines: next, after } = edit.changes.length
-      ? this.editedLines(edit)
+    const { repeated = false } = source
+    const edited = edit.changes.length
+      ? this.editedLines(repeated ? { ...edit, others: this.extraCursors } : edit, { kind, ...source })
       : { lines: this.lines, after: { anchor: positionIn(this.lines, edit.anchor), focus: positionIn(this.lines, edit.head) } }
+    if (!edited) return false
+    if (!repeated) this.clearCursors()
+    const { lines: next, after } = edited
     const changed = this.commitLines(next, { kind, after })
     const scroll: ScrollMode = !changed || kind === 'newline' ? 'safe' : 'visible'
     this.restoreSelection(after, scroll)
@@ -1480,13 +1573,17 @@ export class LiveEditor {
    * que van dentro de la nota: sus datos se borran enteros o no se tocan, nada
    * se escribe en su línea, los que llegan con lo que se escribe van al final, y
    * los de una imagen que se borró y ya nadie usa se van con ella. Todo en el
-   * mismo paso de deshacer.
+   * mismo paso de deshacer. `null` si `guardEdit` no deja nada que hacer.
    */
-  private editedLines(edit: TextEdit): { lines: string[]; after: SelectionSnapshot } {
+  private editedLines(edit: TextEdit & { others?: number[] }, source: EditSource): { lines: string[]; after: SelectionSnapshot } | null {
     const locate = (flat: number) => positionIn(this.lines, flat)
-    const carried = unpackCarried(this.lines, edit)
+    // En una celda no caben los datos de una imagen, por cortos que sean.
+    const carried = unpackCarried(this.lines, edit, this.writesInTable(edit.changes) ? 0 : undefined)
+    const guarded = this.guardEdit(carried ? { ...edit, ...carried.edit } : edit, source)
+    if (!guarded) return null
+    if (guarded.others) this.extraCursors = [...new Set(guarded.others)].filter((at) => at !== guarded.head)
     const flatOf = ({ line, offset }: TextPosition) => this._lineOffsetToFlat(line, offset) ?? 0
-    const kept = keepDataLines(this.lines, carried?.edit ?? edit, locate, flatOf, this.viewMode === 'source')
+    const kept = keepDataLines(this.lines, guarded, locate, flatOf, this.viewMode === 'source')
     const { changes, anchor, head } = guardPayloads(this.lines, kept, locate)
     const removed = this.removedImages(changes)
     let lines = this.applyChanges(changes)
@@ -1554,6 +1651,11 @@ export class LiveEditor {
 
   /** Envolver, cerrar o saltar un par, según los ajustes. */
   private pairRule(state: TextState, text: string): TextEdit | null {
+    const perCell = this.editPerCell((piece) => this.pairRuleAt(piece, text), state)
+    return perCell === undefined ? this.pairRuleAt(state, text) : perCell
+  }
+
+  private pairRuleAt(state: TextState, text: string): TextEdit | null {
     const { autoPairBrackets, autoPairMarkdown: autoPairMarks } = this.settings
     const wraps = isBracket(text) ? autoPairBrackets : isMark(text) ? autoPairMarks : true
     return (wraps ? wrapSelection(state, text) : null)
@@ -1561,16 +1663,32 @@ export class LiveEditor {
       ?? (autoPairMarks ? autoPairMarkdown(state, text) : null)
   }
 
-  /** Aplica una regla sobre el estado actual; `false` si no aplica. */
-  private runRule(rule: (state: TextState) => TextEdit | null, kind: EditKind = 'other'): boolean {
+  /** Aplica una regla sobre el estado actual; `false` si no aplica. Sin `kind` es un comando: no se tecleó. */
+  private runRule(rule: (state: TextState) => TextEdit | null, kind?: EditKind): boolean {
     const state = this.textState()
     const edit = state ? rule(state) : null
-    return edit ? this.applyTextEdit(edit, kind) : false
+    return state && edit ? this.applyTextEdit(edit, kind, kind ? {} : { command: state }) : false
+  }
+
+  /** Un comando que pone marcas alrededor de lo elegido: en todos los cursores y, en una tabla, celda a celda. */
+  private runInline(rule: (state: TextState) => TextEdit | null): boolean {
+    let inTable = false
+    const perCell = (state: TextState) => {
+      const edit = this.editPerCell(rule, state)
+      if (edit === undefined) return rule(state)
+      inTable = true
+      return edit
+    }
+    const done = this.extraCursors.length
+      ? this.runAtCursors((doc, carets) => formatAtCarets(doc, carets, perCell))
+      : this.runRule(perCell)
+    // En una tabla no hay plan B: las marcas alrededor de todo abarcarían las barras.
+    return done || inTable
   }
 
   /** Formato en línea: pone, amplía o quita las marcas. */
   private runFormat(kind: InlineKind): boolean {
-    return this.runRule((state) => toggleFormat(state, kind))
+    return this.runInline((state) => toggleFormat(state, kind))
   }
 
   // ---------------------------------------------------------------------------
@@ -1579,21 +1697,52 @@ export class LiveEditor {
 
   /** Aplica `op` en el cursor principal y en los extra (un paso de deshacer). */
   private runMulti(op: MultiOp): boolean {
-    const state = this.textState()
-    if (!state) return false
-    const carets = [
-      { anchor: state.anchor, head: state.head },
-      ...this.extraCursors.map((pos) => ({ anchor: this.extraAnchors.get(pos) ?? pos, head: pos })),
-    ]
-    const result = multiCursorEdit(state.doc, carets, op)
-    if (!result.changes.length) return false
-    this.extraAnchors.clear()
-    const [main, ...extras] = result.carets
-    this.extraCursors = [...new Set(extras.filter((pos) => pos !== main))]
     const kind = op.kind === 'insert' ? (op.text.includes('\n') ? 'newline' : 'type') : 'delete'
-    this.applyTextEdit({ changes: result.changes, anchor: main, head: main }, kind, true)
-    this.paintCursors()
+    return this.runAtCursors((doc, carets) => {
+      const { changes, carets: placed } = multiCursorEdit(doc, carets, op)
+      return changes.length ? { changes, carets: placed.map((at) => ({ anchor: at, head: at })) } : null
+    }, kind)
+  }
+
+  /** Aplica en un paso lo que `edit` hace con todos los cursores: el principal, el primero, y los extra. */
+  private runAtCursors(edit: (doc: string, carets: Caret[]) => MultiEdit | null, kind: EditKind = 'other'): boolean {
+    const state = this.textState()
+    const result = state && edit(state.doc, [
+      { anchor: state.anchor, head: state.head },
+      ...this.extraCursors.map((head) => ({ anchor: this.extraAnchors.get(head) ?? head, head })),
+    ])
+    if (!result) return false
+    const [main, ...extras] = result.carets
+    this.editAtCursors(result.changes, main, extras, kind)
     return true
+  }
+
+  /** Aplica unos cambios que dejan un cursor en `main` y los demás en `extras`; si no se hace nada, siguen donde estaban. */
+  private editAtCursors(changes: TextChange[], main: Caret, extras: Caret[], kind: EditKind): void {
+    const before = { cursors: this.extraCursors, anchors: this.extraAnchors }
+    const others = extras.filter(({ head }) => head !== main.head)
+    this.extraCursors = [...new Set(others.map(({ head }) => head))]
+    this.extraAnchors = new Map(others.filter(({ anchor, head }) => anchor !== head).map(({ anchor, head }) => [head, anchor]))
+    if (!this.applyTextEdit({ changes, ...main }, kind, { repeated: true })) {
+      this.extraCursors = before.cursors
+      this.extraAnchors = before.anchors
+    }
+    this.paintCursors()
+  }
+
+  /** Cambia el texto sin que los cursores extra pierdan su sitio: `follow` dice dónde queda cada uno. */
+  protected keepExtraCursors(change: () => void, follow: (at: TextPosition) => TextPosition): void {
+    const places = this.extraCursors.map((head) => [head, this.extraAnchors.get(head) ?? head].map((flat) => this._flatToLineOffset(flat)))
+    const flatOf = (at: TextPosition | null) => {
+      const next = at && follow(at)
+      return (next && this._lineOffsetToFlat(next.line, next.offset)) ?? 0
+    }
+    change()
+    if (!places.length) return
+    const moved = places.map(([head, anchor]) => [flatOf(head), flatOf(anchor)] as const)
+    this.extraCursors = moved.map(([head]) => head)
+    this.extraAnchors = new Map(moved.filter(([head, anchor]) => head !== anchor))
+    this.paintCursors()
   }
 
   /** Añade un cursor en la línea de arriba (-1) o abajo (1) del más extremo, en la misma columna. */
@@ -1797,7 +1946,9 @@ export class LiveEditor {
 
   /** Tab: sangra las líneas seleccionadas (o el elemento de lista); sin selección, inserta la sangría. */
   private handleTab(reverse: boolean): boolean {
-    if (this.runRule((state) => indentListItem(state, reverse))) return true
+    const { smartLists } = this.settings
+    const inList = (state: TextState) => indentListItem(state, reverse, smartLists)
+    if (this.runRule(smartLists ? withRenumber(inList) : inList)) return true
     const state = this.textState()
     if (!state) return false
     if (reverse || state.anchor !== state.head) return this.runRule((s) => indentLines(s, reverse, this.indentUnit()))
@@ -1812,6 +1963,7 @@ export class LiveEditor {
 
   /** Enter: sigue la lista, conserva la sangría o abre el par vacío; con Mayús, salto sin marcador. */
   private handleEnter(shift: boolean): boolean {
+    if (this.extraCursors.length) return this.enterAtCursors(shift)
     if (!this.settings.smartLists) return this.runRule((state) => newlineAndIndent(state, this.indentUnit()), 'newline')
     if (shift) {
       return this.runRule(newlineIndentOnly, 'newline') || this.replaceCurrentSelection('  \n', 'newline')
@@ -1820,6 +1972,24 @@ export class LiveEditor {
     if (fold && this.runRule(withRenumber((state) => enterAfterFold(state, fold)), 'newline')) return true
     return this.runRule(withRenumber((state) => enterOnParent(state) ?? continueList(state)), 'newline')
       || this.runRule((state) => newlineAndIndent(state, this.indentUnit()), 'newline')
+  }
+
+  /** Enter con varios cursores: en cada uno, lo mismo que si fuera el único. */
+  private enterAtCursors(shift: boolean): boolean {
+    const plain = (state: TextState) => newlineAndIndent(state, this.indentUnit())
+    const hardBreak = ({ anchor, head }: TextState) => {
+      const from = Math.min(anchor, head)
+      return { changes: [{ from, to: Math.max(anchor, head), insert: '  \n' }], anchor: from + 3, head: from + 3 }
+    }
+    const inList = (state: TextState) => {
+      const fold = this.folding?.foldedRange(positionIn(this.lines, state.head).line)
+      return (fold ? enterAfterFold(state, fold) : null) ?? enterOnParent(state) ?? continueList(state)
+    }
+    return this.runAtCursors((doc, carets) => {
+      if (!this.settings.smartLists) return editAtCarets(doc, carets, plain)
+      if (shift) return editAtCarets(doc, carets, (state) => newlineIndentOnly(state) ?? hardBreak(state))
+      return editAtCarets(doc, carets, plain, inList)
+    }, 'newline')
   }
 
   /** El tramo plegado de la línea del cursor, o `null`. */
@@ -1835,7 +2005,7 @@ export class LiveEditor {
     if (!copy) changes.push({ from, to, insert: '' })
     const start = !copy && at > from ? at - (to - from) : at
     this.root.focus({ preventScroll: true })
-    this.applyTextEdit({ changes, anchor: start, head: start + text.length })
+    this.applyTextEdit({ changes, anchor: start, head: start + text.length }, 'other', { pasted: true })
   }
 
   /** Lo que inserta Tab: un tabulador o `tabSize` espacios (ajustes de comodidad). */
@@ -2038,6 +2208,10 @@ export class LiveEditor {
     this.selectionBeforeInput = this.saveSelection()
     if (this.composing && e.inputType === 'insertCompositionText') return
     if (!e.cancelable) return
+    if (this.handleBlockInput(e.inputType)) {
+      e.preventDefault()
+      return
+    }
 
     switch (e.inputType) {
       case 'insertText': {
@@ -2139,8 +2313,9 @@ export class LiveEditor {
     const to = target ? this._rangeEndpointToLineOffset(target.endContainer, target.endOffset) : null
     const start = from ? this._lineOffsetToFlat(from.line, from.offset) : null
     const end = to ? this._lineOffsetToFlat(to.line, to.offset) : null
-    if (start !== null && end !== null && start !== end) this.replaceFlatRange(start, end, text)
-    else this.replaceCurrentSelection(text)
+    const source = { pasted: /^insertFrom/.test(e.inputType) }
+    if (start !== null && end !== null && start !== end) this.replaceFlatRange(start, end, text, 'other', source)
+    else this.replaceCurrentSelection(text, 'other', source)
   }
 
   protected onInput(): void {
@@ -2162,6 +2337,12 @@ export class LiveEditor {
   private pasteTransfer(e: ClipboardEvent | DragEvent, lead = ''): void {
     const data = 'clipboardData' in e ? e.clipboardData : (e as DragEvent).dataTransfer
     if (!data) return
+    // Donde no hay Markdown entra el texto, aunque venga con formato. Un archivo a secas sí se guarda.
+    const plain = data.getData('text/plain')
+    if (plain && (data.getData('text/html') || !filesFromTransfer(data).length) && this.isLiteralAtCaret()) {
+      this.pasteContent(plain)
+      return
+    }
     const pending = handleFilePaste(e, this.saveAttachment, { ...this.settings, imageName: this.labels.images.pastedImage })
     if (e.defaultPrevented) void this.insertWhenReady(pending, lead)
     else this.pasteContent(transferText(data, this.settings))
@@ -2180,7 +2361,7 @@ export class LiveEditor {
   }
 
   /** ¿Está ese punto por debajo de la última línea? */
-  private isBelowText(y: number): boolean {
+  protected isBelowText(y: number): boolean {
     const last = this.root.lastElementChild?.getBoundingClientRect()
     return last !== undefined && y > last.bottom
   }
@@ -2291,16 +2472,42 @@ export class LiveEditor {
     this.emitChange()
   }
 
+  /** ¿Lo que hay en `at` es texto tal cual (código, propiedades, HTML), donde el Markdown no vale? */
+  private isLiteral({ line, offset }: TextPosition): boolean {
+    const { raw, blockType, inner } = this.parsed[line]
+    const type = inner?.blockType ?? blockType
+    // Delante de la valla que lo abre, aún no.
+    return /^(code|frontmatter|html)-/.test(type) && !(type === 'code-block-open' && offset <= raw.search(/[`~]{3}/))
+  }
+
+  private isLiteralAtCaret(): boolean {
+    const state = this.textState()
+    return state !== null && this.isLiteral(positionIn(this.lines, Math.min(state.anchor, state.head)))
+  }
+
+  /** `text` como debe entrar en `flat`: en el código de una cita, con las marcas de la cita en cada línea. */
+  private fitted(text: string, flat: number): string {
+    const at = positionIn(this.lines, flat)
+    return this.parsed[at.line].inner && this.isLiteral(at) ? quoteLines(this.lines, at.line, text) : text
+  }
+
   /** Pega texto en la selección, encajándolo con la lista, el enlace o los cursores que haya. */
   protected pasteContent(pasted: string): void {
     const plain = this.normalizeInputText(pasted)
+    const literal = this.isLiteralAtCaret()
     // Lo copiado aquí con imágenes incrustadas llega con ellas aunque el pegado solo traiga el texto.
-    const text = carriedCopy && plain === carriedCopy.plain ? carriedCopy.markdown : plain
+    const text = !literal && carriedCopy && plain === carriedCopy.plain ? carriedCopy.markdown : plain
     if (!text) return
     if (this.extraCursors.length && this.pasteInCursors(text)) return
     if (this.linewiseCopy !== null && text === this.linewiseCopy && this.runRule((state) => pasteLinesAbove(state, text))) return
-    if (this.runRule((state) => pasteUrl(state, text) ?? (this.settings.smartLists ? collapseListMarker(state, text) : null))) return
-    this.replaceCurrentSelection(text)
+    if (literal) {
+      const state = this.textState()!
+      this.replaceCurrentSelection(this.fitted(text, Math.min(state.anchor, state.head)), 'other', { pasted: true })
+      return
+    }
+    if (this.runRule((state) => pasteUrl(state, text))) return
+    if (this.settings.smartLists && this.runRule(withRenumber((state) => collapseListMarker(state, text)))) return
+    this.replaceCurrentSelection(text, 'other', { pasted: true })
   }
 
   /** Con varios cursores: una línea para cada uno si cuadran; si no, todo en cada uno. */
@@ -2310,13 +2517,10 @@ export class LiveEditor {
     const ranges = this.allRanges(state)
     const lines = text.split('\n')
     const each = lines.length === ranges.length
-    const changes = ranges.map((range, index) => ({ from: range.from, to: range.to, insert: each ? lines[index] : text }))
-    const ends = changes.map((change) => mapThrough(changes, change.to))
+    const changes = ranges.map((range, index) => ({ from: range.from, to: range.to, insert: each ? lines[index] : this.fitted(text, range.from) }))
+    const ends = changes.map((change) => mapThrough(changes, change.to)).map((at) => ({ anchor: at, head: at }))
     const main = ranges.findIndex((range) => range.from === Math.min(state.anchor, state.head))
-    this.extraAnchors.clear()
-    this.extraCursors = [...new Set(ends.filter((_, index) => index !== main))]
-    this.applyTextEdit({ changes, anchor: ends[main], head: ends[main] }, 'other', true)
-    this.paintCursors()
+    this.editAtCursors(changes, ends[main], ends.filter((_, index) => index !== main), 'other')
     return true
   }
 
@@ -2420,6 +2624,7 @@ export class LiveEditor {
 
   private onCompositionStart(): void {
     if (this.composing) return
+    if (this.settings.editable) this.beforeComposition()
     this.composing = true
     this.compositionStart = { lines: this.lines, selection: this.saveSelection() }
   }
@@ -2432,12 +2637,40 @@ export class LiveEditor {
     const selection = this.saveSelection()
     this.readLines()
     const previous = start?.lines ?? this.prevLines
+    if (this.extraCursors.length && start?.selection && this.composeAtCursors(start.lines, start.selection)) return
     this.history.record(previous, this.lines, { before: start?.selection ?? null, after: selection }, 'type')
     // Aunque el texto sea el mismo, el navegador pudo dejar nodos sueltos.
     if (previous.length !== this.lines.length || !lineDiff(this.prevLines, this.lines)) this.renderAll()
     else this.render()
     if (selection) this.restoreSelection(selection, 'visible')
+    this.onEditSettled()
     this.emitChange()
+  }
+
+  /**
+   * El navegador compone solo en el cursor principal. Al acabar, se vuelve a
+   * como estaba y el texto compuesto se escribe en todos, en un paso de
+   * deshacer. `false` si lo compuesto cambió algo más que la selección: los
+   * demás cursores se quedan en su sitio, y el cambio donde está.
+   */
+  private composeAtCursors(lines: string[], selection: SelectionSnapshot): boolean {
+    const before = lines.join('\n')
+    const now = this.getValue()
+    const flat = ({ line, offset }: TextPosition) => lines.slice(0, line).reduce((sum, text) => sum + text.length + 1, offset)
+    const [from, to] = [flat(selection.anchor), flat(selection.focus)].sort((a, b) => a - b)
+    const end = now.length - (before.length - to)
+    if (end < from || now.slice(0, from) !== before.slice(0, from) || now.slice(end) !== before.slice(to)) {
+      const change = changeBetween(before, now)
+      const moved = (pos: number) => mapThrough([change], pos)
+      this.extraAnchors = new Map([...this.extraAnchors].map(([head, anchor]) => [moved(head), moved(anchor)]))
+      this.extraCursors = this.extraCursors.map(moved)
+      return false
+    }
+    this.lines = lines
+    this.renderAll()
+    this.restoreSelection(selection, 'none')
+    if (!this.runMulti({ kind: 'insert', text: now.slice(from, end) })) this.emitChange()
+    return true
   }
 
   /** Teclas que también valen en solo lectura: seleccionar todo, buscar, plegar y seguir enlaces. */
@@ -2497,7 +2730,8 @@ export class LiveEditor {
       return
     }
 
-    if (this.extraCursors.length) {
+    // Mientras se compone un texto (IME), las flechas y Escape son de sus sugerencias.
+    if (this.extraCursors.length && !this.composing && !e.isComposing) {
       if (e.key === 'Escape') {
         e.preventDefault()
         this.clearCursors()
@@ -2507,14 +2741,11 @@ export class LiveEditor {
         this.moveExtraCursors(this.arrowDirection(e.key), command, e.shiftKey)
       } else if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'].includes(e.key) && !(command && e.altKey)) {
         this.clearCursors()
-      } else if (!this.composing && !e.isComposing && !command && !e.altKey) {
-        if (e.key === 'Backspace' || e.key === 'Delete' || e.key === 'Enter') {
-          e.preventDefault()
-          this.runMulti(e.key === 'Enter'
-            ? { kind: 'insert', text: '\n' }
-            : { kind: e.key === 'Backspace' ? 'deleteBackward' : 'deleteForward' })
-          return
-        }
+      } else if (!command && !e.altKey && (e.key === 'Backspace' || e.key === 'Delete' || e.key === 'Enter')) {
+        e.preventDefault()
+        if (e.key === 'Enter') this.handleEnter(e.shiftKey)
+        else this.runMulti({ kind: e.key === 'Backspace' ? 'deleteBackward' : 'deleteForward' })
+        return
       }
     }
 
@@ -2526,6 +2757,11 @@ export class LiveEditor {
     }
 
     if (this.links?.handleKey(e)) return
+
+    if (!this.composing && !e.isComposing && this.handleBlockKey(e)) {
+      e.preventDefault()
+      return
+    }
 
     if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey) {
       e.preventDefault()
@@ -2780,6 +3016,10 @@ export class LiveEditor {
     } else {
       this.clearCursors()
     }
+    if (this.handleBlockMouseDown(e)) {
+      e.preventDefault()
+      return
+    }
     if (e.target === this.root && !e.shiftKey && e.detail < 2 && this.isBelowText(e.clientY) && proseEnd(this.lines)) {
       // El navegador lo llevaría a los datos de las imágenes, que son la última línea.
       e.preventDefault()
@@ -2793,6 +3033,7 @@ export class LiveEditor {
     const selection = this.saveSelection()
     if (!selection) return
     this.remembered = selection
+    this.syncToolbar()
     this.comfort?.onSelectionChange()
     // La palabra que se escribía se revisa cuando el cursor sale de ella.
     this.spelling?.schedule()
@@ -2811,19 +3052,25 @@ export class LiveEditor {
   }
 
   /** Pone el foco visual donde está el cursor sin esperar al evento del navegador. */
-  private syncFocus(): void {
+  protected syncFocus(): void {
     const selection = this.settings.editable ? this.saveSelection() : null
     if (selection) this.focusLine(Math.min(selection.anchor.line, selection.focus.line))
+    this.syncToolbar()
+  }
+
+  /** Apaga los botones de lo que no cabe donde está el cursor. */
+  private syncToolbar(): void {
+    this.toolbar?.allowBlocks(this.takesBlocks())
   }
 
   /** El bloque de varias líneas (código, tabla, desplegable) al que pertenece `line`, o `null`. */
-  private multiLineBlockAt(line: number): [number, number] | null {
+  protected multiLineBlockAt(line: number): [number, number] | null {
     const parsed = this.parsed[line]
     return parsed && LiveEditor.isMultiLineBlockType(parsed.blockType) ? this.findBlockRange(this.parsed, line) : null
   }
 
   /** Enseña el Markdown de la línea (o del bloque) con el cursor y recoge el de la anterior. */
-  private focusLine(line: number): void {
+  protected focusLine(line: number): void {
     const oldLine = this.focusedLine
     // La línea que se deja pudo convertirse en parte de un bloque mientras tenía el cursor.
     const oldRange = this.focusedBlockRange ?? this.multiLineBlockAt(oldLine)
@@ -2839,7 +3086,7 @@ export class LiveEditor {
   }
 
   /** Deja `focused` solo en estas líneas. */
-  private markFocused(elements: Iterable<HTMLElement>, range: [number, number] | null): void {
+  protected markFocused(elements: Iterable<HTMLElement>, range: [number, number] | null): void {
     const next = new Set(elements)
     for (const el of this.focusedEls) if (!next.has(el)) el.classList.remove('focused')
     for (const el of next) el.classList.add('focused')
@@ -2951,7 +3198,7 @@ export class LiveEditor {
   }
 
   /** Dónde está el cursor en pantalla: su rectángulo o, en una línea vacía, el de la línea. */
-  private caretTarget(): (CaretTarget & { rect: DOMRect }) | null {
+  protected caretTarget(): (CaretTarget & { rect: DOMRect }) | null {
     const selection = selectionOf(this.root)
     const node = selection?.focusNode
     if (!selection || !node || !this.root.contains(node)) return this.rememberedTarget()

@@ -9,7 +9,6 @@ export {
   continueList,
   deletePair,
   inFencedCode,
-  indentListItem,
   isUrl,
   LINE_PREFIX,
   moveLines,
@@ -17,16 +16,19 @@ export {
   newlineKeepIndent,
   normalizeTypedText,
   pasteUrl,
+  quoteLines,
   skipClosing,
   wrapSelection,
 } from './rules.js'
 export {
   clearFormatting,
+  changeBetween,
   composeEdits,
   deleteLines,
   duplicateLines,
   enterAfterFold,
   enterOnParent,
+  indentListItem,
   insertBlankLine,
   insertBlock,
   insertCallout,
@@ -54,7 +56,19 @@ export {
   withRenumber,
   type InlineKind,
 } from './commands.js'
-export { allOccurrences, mapThrough, multiCursorEdit, nextOccurrence, wordRangeAt, type Caret, type MultiOp, type MultiResult } from './multi.js'
+export {
+  allOccurrences,
+  editAtCarets,
+  formatAtCarets,
+  mapThrough,
+  multiCursorEdit,
+  nextOccurrence,
+  wordRangeAt,
+  type Caret,
+  type MultiEdit,
+  type MultiOp,
+  type MultiResult,
+} from './multi.js'
 export {
   categoryOf,
   charDeleteStart,

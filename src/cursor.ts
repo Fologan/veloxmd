@@ -106,5 +106,9 @@ export function setFlatOffset(container: Node, target: number): { node: Node; of
     }
     return null
   }
-  return walk(container) ?? (remaining === 0 ? after ?? { node: container, offset: container.childNodes.length } : null)
+  const found = walk(container)
+  if (found || remaining !== 0) return found
+  // En una línea vacía, delante de su `<br>`: detrás, el teclado de un móvil escribe dos veces la primera letra.
+  const { length } = container.childNodes
+  return after ?? { node: container, offset: container.lastChild?.nodeName === 'BR' ? length - 1 : length }
 }

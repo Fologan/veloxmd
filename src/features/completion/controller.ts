@@ -121,6 +121,8 @@ export interface CompletionHost {
   getCaret(): { line: number; offset: number } | null
   /** Rect en viewport del cursor, para colocar el menú. */
   caretRect(): DOMRect | null
+  /** ¿Cabe un bloque donde está el cursor? En la celda de una tabla, no. */
+  takesBlocks?(): boolean
   /** Sustituye `[from, to)` de la línea por `text` y deja el cursor en `from + cursor`. */
   replaceInLine(line: number, from: number, to: number, text: string, cursor: number): void
   /**
@@ -370,7 +372,9 @@ export class CompletionController {
     const text = lines[caret.line]
     if (text === undefined) return null
     const context = detectCompletion(text, caret.offset, { inCode: inCodeBlock(lines, caret.line), explicit })
-    return context ? { line: caret.line, context } : null
+    // El menú `/` ofrece bloques: donde no caben, la barra es texto.
+    if (!context || (context.kind === 'slash' && this.host.takesBlocks?.() === false)) return null
+    return { line: caret.line, context }
   }
 
   private async fill(active: Active): Promise<void> {

@@ -3,10 +3,13 @@ export type TableSelectionScope = 'row' | 'column' | 'table'
 
 export interface TableModel {
   headers: string[]
+  /** Una fila puede traer más celdas que el encabezado: no se dibujan, pero siguen en el texto. */
   rows: string[][]
   colAligns: TableAlign[]
   rowAligns: Record<number, TableAlign>
   borderKey?: TableBorderKey
+  /** Sangría de la tabla en el texto (dentro de una lista). */
+  margin?: string
 }
 
 export interface TableBorder {

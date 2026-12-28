@@ -394,15 +394,16 @@ export function guardPayloads(lines: readonly string[], edit: TextEdit, locate: 
  * Si lo que escribe `edit` trae definiciones de datos al final (una imagen
  * pegada, un texto copiado con sus imágenes), las aparta: la edición escribe
  * solo el texto y las definiciones se devuelven para añadirlas al final de la
- * nota. `null` si no trae ninguna.
+ * nota. `null` si no trae ninguna. Los textos de menos de `min` letras no se
+ * miran: es algo que se teclea.
  */
-export function unpackCarried(lines: readonly string[], edit: TextEdit): { edit: TextEdit; definitions: CarriedDefinition[] } | null {
+export function unpackCarried(lines: readonly string[], edit: TextEdit, min = PAYLOAD_MIN): { edit: TextEdit; definitions: CarriedDefinition[] } | null {
   let existing: Map<string, string> | null = null
   let definitions: CarriedDefinition[] = []
   let found = false
   const retouches = edit.changes.map((change): Retouch => {
     const same = { change, before: 0, after: 0, insert: change.insert }
-    if (change.insert.length < PAYLOAD_MIN || !change.insert.includes(MARKER)) return same
+    if (change.insert.length < min || !change.insert.includes(MARKER)) return same
     const split = splitDefinitions(change.insert)
     // Unas definiciones solas se quedan donde se escriben.
     if (!split.definitions.length || !split.body.trim()) return same

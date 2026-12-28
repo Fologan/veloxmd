@@ -14,6 +14,7 @@ import {
   normalizeTypedText,
   pasteUrl,
   skipClosing,
+  withRenumber,
   wrapSelection,
   type TextEdit,
   type TextState,
@@ -99,6 +100,13 @@ describe('Enter en listas', () => {
     expect(run('```\n  - x¦\n```', continueList)).toBe('```\n  - x\n  ¦\n```')
   })
 
+  it('también en el código de una cita', () => {
+    expect(run('> ```\n>   - x¦\n> ```', continueList)).toBe('> ```\n>   - x\n>   ¦\n> ```')
+    expect(run('> ```\n> ¦\n> ```', continueList)).toBe('> ```\n> \n> ¦\n> ```')
+    // Fuera de la cita, su código se acabó.
+    expect(run('> ```\n> x\n\n- a¦', continueList)).toBe('> ```\n> x\n\n- a\n- ¦')
+  })
+
   it('Mayús+Enter alinea con el texto del elemento', () => {
     expect(run('- uno¦', newlineIndentOnly)).toBe('- uno\n  ¦')
     expect(run('10. uno¦', newlineIndentOnly)).toBe('10. uno\n    ¦')
@@ -112,6 +120,40 @@ describe('Tab en listas', () => {
     expect(run('- un¦o', (s) => indentListItem(s, false))).toBe('  - un¦o')
     expect(run('  - un¦o', (s) => indentListItem(s, true))).toBe('- un¦o')
     expect(run('- un¦o', (s) => indentListItem(s, true))).toBe(null)
+  })
+
+  const tab = withRenumber((s) => indentListItem(s, false))
+  const back = withRenumber((s) => indentListItem(s, true))
+
+  it('anida bajo el texto del elemento de arriba, y Mayús+Tab lo deshace', () => {
+    for (const [flat, nested] of [
+      ['1. one\n2. tw¦o\n3. three', '1. one\n   1. tw¦o\n2. three'],
+      ['9. a\n10. b\n11. c¦\n12. d', '9. a\n10. b\n    1. c¦\n11. d'],
+      ['1. a\n   1. x\n2. b¦\n3. c', '1. a\n   1. x\n   2. b¦\n2. c'],
+      ['1. a\n   - x\n2. b¦\n3. c', '1. a\n   - x\n   1. b¦\n2. c'],
+      ['1. a\n2. b¦\n   1. x\n   2. y\n3. c', '1. a\n   1. b¦\n   2. x\n   3. y\n2. c'],
+      ['- a\n\t- x\n- b¦', '- a\n\t- x\n\t- b¦'],
+      ['- a\n    - x\n- b¦', '- a\n    - x\n    - b¦'],
+      ['- [ ] a\n- [x] b¦', '- [ ] a\n  - [x] b¦'],
+      ['> 1. a\n> 2. b¦\n> 3. c', '> 1. a\n>    1. b¦\n> 2. c'],
+      ['> > - a\n> > - b¦', '> > - a\n> >   - b¦'],
+    ]) {
+      expect(run(flat, tab)).toBe(nested)
+      expect(run(nested, back)).toBe(flat)
+    }
+  })
+
+  it('en una cita sin espacio tras el `>` lo pone, para que anide', () => {
+    expect(run('>- a\n>- b¦', tab)).toBe('>- a\n>   - b¦')
+  })
+
+  it('Mayús+Tab no deja espacios de más en una lista sangrada con dos', () => {
+    expect(run('1. a\n  2. b¦\n3. c', back)).toBe('1. a\n2. b¦\n3. c')
+  })
+
+  it('en un bloque de código una lista es código', () => {
+    expect(run('```\n- a\n- b¦\n```', tab)).toBe(null)
+    expect(run('> ```\n> - b¦\n> ```', tab)).toBe(null)
   })
 
   it('fuera de una lista no aplica', () => {
@@ -155,6 +197,16 @@ describe('pares automáticos', () => {
     expect(run('hola¦)', (s) => skipClosing(s, ')'))).toBe(null)
   })
 
+  it('en un bloque de código la apertura puede estar líneas más arriba', () => {
+    const close = (s: TextState) => skipClosing(s, '}')
+    expect(run('```\nf() {\nx;\n¦}\n```', close)).toBe('```\nf() {\nx;\n}¦\n```')
+    // Falta una: se escribe.
+    expect(run('```\na {\nb {\n¦}\n```', close)).toBe(null)
+    // Lo de fuera del bloque no cuenta.
+    expect(run('{\n```\n¦}\n```', close)).toBe(null)
+    expect(run('f() {\nx;\n¦}', close)).toBe(null)
+  })
+
   it('Retroceso entre un par vacío borra los dos', () => {
     expect(run('a (¦) b', deletePair)).toBe('a ¦ b')
     expect(run('a (x¦) b', deletePair)).toBe(null)
@@ -187,6 +239,18 @@ describe('pegar', () => {
     expect(run('- ¦', (s) => collapseListMarker(s, '- algo'))).toBe('- algo¦')
     expect(run('- [ ] ¦', (s) => collapseListMarker(s, '- [x] hecho'))).toBe('- [x] hecho¦')
     expect(run('hola ¦', (s) => collapseListMarker(s, '- algo'))).toBe(null)
+  })
+
+  it('una lista pegada en un elemento anidado queda entera en su nivel', () => {
+    const paste = (marked: string, text: string) => run(marked, (s) => collapseListMarker(s, text))
+    expect(paste('- a\n  - ¦', '- x\n- y')).toBe('- a\n  - x\n  - y¦')
+    expect(paste('- a\n  - ¦', '    - x\n      - z\n\n    - y\n')).toBe('- a\n  - x\n    - z\n\n  - y\n¦')
+    expect(paste('> - a\n>   - ¦', '- x\n\n- y')).toBe('> - a\n>   - x\n>\n>   - y¦')
+    // Lo que cuelga del primero sigue colgando de él, aunque su marcador sea ahora más ancho.
+    expect(paste('1. ¦', '- x\n  - z\n- y')).toBe('1. x\n   - z\n- y¦')
+    // Una línea que ya trae la sangría del elemento.
+    expect(paste('- a\n  ¦', '- x\n- y')).toBe('- a\n  - x\n  - y¦')
+    expect(paste('> ¦', '- x\n- y')).toBe('> - x\n> - y¦')
   })
 })
 

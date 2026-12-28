@@ -24,8 +24,8 @@ export {
   TABLE_DEFAULT_TEMPLATE,
   TABLE_SEPARATOR_LINE_CLASS,
 } from './line.js'
-export { revealTableSource, setupHybridTableOverlays, shiftTableOverlays } from './overlay.js'
-export type { TableOverlayOptions } from './overlay.js'
+export { drawnTableRowAt, revealTableSource, setupHybridTableOverlays, shiftTableOverlays } from './overlay.js'
+export type { TableOverlayOptions, TableTextSpan } from './overlay.js'
 export {
   cursorToTableCell,
   nearestTableCell,
@@ -76,6 +76,17 @@ export {
   tableEditResult,
 } from './actions.js'
 export type { TableActionId, TableActionOptions, TableActionPlan, TableActionResult, TableContext } from './actions.js'
+export {
+  fitting,
+  formatCells,
+  keepCells,
+  placeTable,
+  TableTextKeys,
+  type GuardedEdit,
+  type TableLineKind,
+  type TableNote,
+} from './text/index.js'
+export { htmlTableGrid, type HtmlGridSlot } from './html-grid.js'
 export { TableEditController } from './controller.js'
 export type { TableBoundaryExit, TableCellRange, TableEditResult, TableSelection, TableTextPosition } from './controller.js'
 export { TableToolbar } from './toolbar.js'

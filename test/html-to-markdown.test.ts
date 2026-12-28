@@ -191,6 +191,14 @@ describe('htmlToMarkdown — tablas', () => {
   it('filas desiguales y colspan se rellenan', () => {
     expect(md('<table><tr><th colspan="2">A</th><th>B</th></tr><tr><td>1</td></tr></table>')).toBe('| A |  | B |\n| --- | --- | --- |\n| 1 |  |  |')
   })
+
+  it('una celda con rowspan deja su hueco en las filas que ocupa, y las demás no se corren', () => {
+    expect(md('<table><tr><th>A</th><th>B</th><th>C</th></tr><tr><td rowspan="2">1</td><td>2</td><td>3</td></tr><tr><td>4</td><td>5</td></tr><tr><td>6</td><td>7</td><td>8</td></tr></table>'))
+      .toBe('| A | B | C |\n| --- | --- | --- |\n| 1 | 2 | 3 |\n|  | 4 | 5 |\n| 6 | 7 | 8 |')
+    // Con colspan a la vez, en medio de la fila, y sin salirse de la tabla.
+    expect(md('<table><tr><th>A</th><th>B</th><th>C</th><th>D</th></tr><tr><td>1</td><td rowspan="9" colspan="2">2</td><td>3</td></tr><tr><td>4</td><td>5</td></tr></table>'))
+      .toBe('| A | B | C | D |\n| --- | --- | --- | --- |\n| 1 | 2 |  | 3 |\n| 4 |  |  | 5 |')
+  })
 })
 
 describe('htmlToMarkdown — limpieza y espacios', () => {

@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.3.2
+
+### Added
+
+- **Tables as text** (`tables: 'text'`): going into a table changes nothing, and typing changes only what is typed, so the cursor, undo and other editors of the same note keep their place. Tab, Enter, Home, End and the arrows go from cell to cell, and long rows wrap. The default, `'aligned'`, lines up the columns on every change, as before.
+
+### Changed
+
+- **Tab in lists** nests an item with the exact indentation its parent needs (three spaces under `1. `, four under `10. `) and gives it the number of its new place; the ones after it follow. Shift+Tab does the reverse. Several selected items move together. With `smartLists` off the numbers stay as they are.
+- With several cursors, bold, italic and the other formats act on all of them, and Enter continues the list of each one. If only some have the format, it is added where it is missing.
+- A letter typed with some cells chosen in a drawn table takes their place. It used to do nothing.
+- In a table cell, the toolbar's block buttons (headings, lists, quotes…) are off, and `/` opens no menu.
+- For classes that extend the editor: the third argument of the protected `applyTextEdit` is now an object, `{ repeated, command, replaced, pasted }`.
+- After replacing from the search panel the focus stays there, so Enter goes on with the next match. Ctrl+Z in the panel undoes the last replacement.
+
+### Fixed
+
+- **No table loses a cell.** Cells beyond those of the header were deleted by a click in the table, or by its menu, handles and `+` buttons. A table in a list also lost its indentation.
+- Typing, deleting, cutting, pasting or replacing over several cells broke the table. Now they are emptied, and their bars and the dashes stay. "Replace all" leaves the dashes alone too.
+- Choosing cells in a drawn table left the keyboard dead, with a `NotFoundError`.
+- A selection from a table to the text above lost the end that was in the table.
+- Bold or a link over several cells joined them. Each cell gets its own.
+- Half of a `\|` could be deleted.
+- A picture pasted in a cell wrote its data there, and a click in a table with one froze the editor.
+- Typing over a chosen word in a cell mixed the new text with the old one.
+- Words composed in a cell, as phones and IMEs do, came out with their letters repeated.
+- Several cursors in tables wrote in the wrong place, or only one of them did.
+- On phones, the first letter typed on an empty line came out twice.
+- A row wider than the page could not be scrolled while typing in it.
+- Tables pasted from HTML with `rowspan` moved values under another heading.
+- A table inserted right next to another one joined it.
+- Tab in a list inside a quote put the spaces before the `>`. Numbered lists inside a quote are now renumbered too.
+- In a code block, typing the `}` that had been closed for you some lines above wrote a second one.
+- Enter in a code block inside a quote lost the `>`.
+- Text composed with an IME (Japanese, Chinese, Korean) only reached the first cursor, and choosing a suggestion with the arrows dropped the others.
+- A list pasted on an empty nested item was split between two levels.
+- Pasting formatted text in code, note properties or an HTML block wrote Markdown there. The plain text goes in now, and inside a quote every line gets its `>`.
+- Changing the view while the focus was elsewhere lost the cursor: coming back with Tab wrote on the first line.
+- The demo link and the package homepage opened a site that is not ours. They open [FastMD](https://fastmd.fologan.com) now.
+
 ## 0.3.1
 
 ### Added

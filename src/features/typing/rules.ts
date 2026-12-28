@@ -45,16 +45,63 @@ function allLines(doc: string): string[] {
   return doc.split('\n')
 }
 
+/** Parte una línea en su marca de cita (`> > `, o nada) y lo que hay detrás; con `depth`, como mucho esas citas. */
+export function splitQuote(text: string, depth = Infinity): [quote: string, rest: string] {
+  let quote = ''
+  for (let n = 0; n < depth; n++) {
+    const mark = (n ? /^>[ \t]?/ : /^\s{0,3}>[ \t]?/).exec(text.slice(quote.length))
+    if (!mark) break
+    quote += mark[0]
+  }
+  return [quote, text.slice(quote.length)]
+}
+
+/** Cuántas citas hay unas dentro de otras en esta línea. */
+export function quoteDepth(text: string): number {
+  return splitQuote(text)[0].split('>').length - 1
+}
+
+interface FencedCode {
+  /** La línea que lo abre. */
+  from: number
+  /** La que lo cierra o, si no la hay, la primera de fuera. */
+  to: number
+  /** Dentro de cuántas citas está: cada línea lleva esos `>`, y lo demás es código. */
+  depth: number
+}
+
+/** Solo una línea así, dentro o fuera de una cita, abre o cierra un bloque de código. */
+const FENCE_LINE = /^[\s>]*(?:`{3}|~{3})/
+
+/** El bloque de código con vallas en el que está la línea `index` (la que lo cierra también cuenta), o `null`. */
+function fencedCode(lines: string[], index: number): FencedCode | null {
+  let open: { from: number; mark: string; depth: number } | null = null
+  for (let i = 0; i < lines.length && (open || i < index); i++) {
+    // Dentro de una cita hay que mirarlas todas: el código se acaba con ella.
+    if (!open?.depth && !FENCE_LINE.test(lines[i])) continue
+    const depth = quoteDepth(lines[i])
+    if (open && depth < open.depth) {
+      // Se acabó la cita, y con ella su código.
+      if (i > index) return { from: open.from, to: i, depth: open.depth }
+      open = null
+      if (i === index) return null
+    }
+    const fence = /^\s*(`{3,}|~{3,})(.*)$/.exec(splitQuote(lines[i], open?.depth)[1])
+    if (!fence) continue
+    const [, mark, info] = fence
+    if (!open) {
+      if (mark[0] !== '`' || !info.includes('`')) open = { from: i, mark, depth }
+    } else if (mark.startsWith(open.mark) && !info.trim()) {
+      if (i >= index) return { from: open.from, to: i, depth: open.depth }
+      open = null
+    }
+  }
+  return open && { from: open.from, to: lines.length, depth: open.depth }
+}
+
 /** ¿La línea `index` está dentro de un bloque de código con vallas? */
 export function inFencedCode(lines: string[], index: number): boolean {
-  let open: string | null = null
-  for (let i = 0; i < index; i++) {
-    const fence = /^\s{0,3}(`{3,}|~{3,})/.exec(lines[i])
-    if (!fence) continue
-    if (open === null) open = fence[1][0]
-    else if (fence[1][0] === open) open = null
-  }
-  return open !== null
+  return fencedCode(lines, index) !== null
 }
 
 /** Aplica un `TextEdit` a un texto. Los cambios no se solapan. */
@@ -95,7 +142,8 @@ export function continueList(state: TextState): TextEdit | null {
   const { doc } = state
   const line = lineAt(doc, pos)
   const lines = allLines(doc)
-  if (inFencedCode(lines, line.index)) return newlineKeepIndent(state)
+  const code = fencedCode(lines, line.index)
+  if (code) return newlineKeepIndent(state, code.depth)
 
   const column = pos - line.from
   let [whole, lead, marker, bullet, number, delimiter, task] = prefixOf(line.text)
@@ -151,12 +199,13 @@ export function continueList(state: TextState): TextEdit | null {
   return { changes: [{ from: pos, to, insert: `\n${lead}${next}` }], anchor: after, head: after }
 }
 
-/** Salto de línea que conserva la sangría de la línea (bloques de código). */
-export function newlineKeepIndent(state: TextState): TextEdit | null {
+/** Salto de línea que conserva la sangría de la línea (bloques de código) y, dentro de `depth` citas, sus marcas. */
+export function newlineKeepIndent(state: TextState, depth = 0): TextEdit | null {
   if (state.anchor !== state.head) return null
   const line = lineAt(state.doc, state.head)
-  const indent = /^[ \t]*/.exec(line.text)?.[0] ?? ''
-  const insert = `\n${indent}`
+  const [quote, rest] = splitQuote(line.text, depth)
+  const indent = /^[ \t]*/.exec(rest)![0]
+  const insert = `\n${(quote + indent).slice(0, state.head - line.from)}`
   return cursorAfter([{ from: state.head, to: state.head, insert }], state.head)
 }
 
@@ -171,34 +220,6 @@ export function newlineIndentOnly(state: TextState): TextEdit | null {
   if (!whole || state.head - line.from < whole.length) return null
   const pad = marker ? marker.replace(/\t/g, '    ').replace(/./g, ' ') : ''
   return cursorAfter([{ from: state.head, to: state.head, insert: `\n${lead}${pad}` }], state.head)
-}
-
-// -----------------------------------------------------------------------------
-// Sangría de listas con Tab
-// -----------------------------------------------------------------------------
-
-const INDENT = '  '
-
-/**
- * `Tab` / `Mayús+Tab` con el cursor en un elemento de lista: sangra o quita
- * sangría a la línea entera, sin mover el cursor respecto al texto.
- */
-export function indentListItem(state: TextState, reverse: boolean): TextEdit | null {
-  if (state.anchor !== state.head) return null
-  const line = lineAt(state.doc, state.head)
-  const [, , marker] = prefixOf(line.text.replace(/^>\s*/, ''))
-  if (!marker) return null
-  if (!reverse) {
-    return {
-      changes: [{ from: line.from, to: line.from, insert: INDENT }],
-      anchor: state.head + INDENT.length,
-      head: state.head + INDENT.length,
-    }
-  }
-  const remove = line.text.startsWith(INDENT) ? INDENT.length : line.text.startsWith('\t') || line.text.startsWith(' ') ? 1 : 0
-  if (!remove) return null
-  const at = Math.max(line.from, state.head - remove)
-  return { changes: [{ from: line.from, to: line.from + remove, insert: '' }], anchor: at, head: at }
 }
 
 // -----------------------------------------------------------------------------
@@ -306,14 +327,22 @@ export function autoPair(state: TextState, typed: string): TextEdit | null {
 export function skipClosing(state: TextState, typed: string): TextEdit | null {
   if (!CLOSERS.has(typed) || state.anchor !== state.head) return null
   if (state.doc.charAt(state.head) !== typed) return null
+  const skip = { changes: [], anchor: state.head + 1, head: state.head + 1 }
   // Solo si hay una apertura sin cerrar en la línea (si no, se escribe normal).
   const line = lineAt(state.doc, state.head)
   const before = state.doc.slice(line.from, state.head)
   const open = Object.keys(BRACKETS).find((key) => BRACKETS[key] === typed) ?? typed
-  const opens = before.split(open).length - 1
-  const closes = open === typed ? 0 : before.split(typed).length - 1
-  if (open === typed ? opens % 2 === 0 : opens <= closes) return null
-  return { changes: [], anchor: state.head + 1, head: state.head + 1 }
+  if (open === typed) return (before.split(open).length - 1) % 2 ? skip : null
+  /** Aperturas de más en `text`. */
+  const unclosed = (text: string) => text.split(open).length - text.split(typed).length
+  if (unclosed(before) > 0) return skip
+  // En código, la apertura puede estar líneas más arriba. Si al bloque le falta un cierre, este es otro y se escribe.
+  const lines = allLines(state.doc)
+  const code = fencedCode(lines, line.index)
+  if (!code) return null
+  const above = `${lines.slice(code.from + 1, line.index).join('\n')}\n${before}`
+  const below = `${state.doc.slice(state.head, line.to)}\n${lines.slice(line.index + 1, code.to).join('\n')}`
+  return unclosed(above) > 0 && unclosed(above + below) <= 0 ? skip : null
 }
 
 const MARKS = new Set(['*', '_', '`'])
@@ -425,8 +454,22 @@ export function pasteUrl(state: TextState, text: string): TextEdit | null {
 }
 
 /**
- * Pegar texto que empieza con un marcador de lista justo detrás de un marcador
- * vacío: se queda el marcador de la línea en vez de duplicarse.
+ * `text` para pegarlo tal cual en una línea de código (o de HTML) que está
+ * dentro de una cita: cada línea nueva lleva las marcas de la cita, salvo que
+ * ya venga con ellas (lo copiado de la misma cita).
+ */
+export function quoteLines(lines: string[], index: number, text: string): string {
+  const [quote] = splitQuote(lines[index], fencedCode(lines, index)?.depth)
+  const [first, ...rest] = text.split('\n')
+  const depth = quoteDepth(quote)
+  if (!depth || (rest.length && rest.every((row) => quoteDepth(row) >= depth))) return text
+  return [first, ...rest.map((row) => quote + row)].join('\n')
+}
+
+/**
+ * Pegar una lista justo detrás de un marcador vacío: se queda el marcador de la
+ * línea en vez de duplicarse. Las demás líneas pegadas toman la sangría (y la
+ * cita) de esta, para que la lista entera quede en su nivel.
  */
 export function collapseListMarker(state: TextState, text: string): TextEdit | null {
   const from = Math.min(state.anchor, state.head)
@@ -434,11 +477,24 @@ export function collapseListMarker(state: TextState, text: string): TextEdit | n
   const line = lineAt(state.doc, from)
   const before = state.doc.slice(line.from, from)
   const here = prefixOf(before)
-  const pasted = prefixOf(text.split('\n', 1)[0])
-  if (!here[2] || here[0] !== before || !pasted[2]) return null
+  const [firstRow, ...rows] = text.split('\n')
+  const pasted = prefixOf(firstRow)
+  if (!here[0] || here[0] !== before || !pasted[2]) return null
+  const [, lead, , marker = pasted[3]!] = here
   const task = pasted[6] ?? here[6]
-  const insert = (here[3] ?? '') + (task !== undefined ? `[${task}] ` : '') + text.slice(pasted[0].length)
-  const start = line.from + here[1].length
+  const quote = splitQuote(firstRow)[0]
+  const margin = new RegExp(`^[ \\t]{0,${pasted[1].length - quote.length}}`)
+  // Lo que cuelga del primer elemento sigue colgando de él, aunque su marcador sea ahora más ancho.
+  let hang = ' '.repeat(Math.max(0, marker.length - pasted[3]!.length))
+  const settled = rows.map((row, index) => {
+    const own = (quote ? splitQuote(row)[1] : row).replace(margin, '')
+    if (!own.trim()) return index === rows.length - 1 ? '' : lead.trimEnd()
+    if (/^\S/.test(own)) hang = ''
+    return lead + hang + own
+  })
+  const first = marker + (task !== undefined ? `[${task}] ` : '') + firstRow.slice(pasted[0].length)
+  const insert = [first, ...settled].join('\n')
+  const start = line.from + lead.length
   const at = start + insert.length
   return { changes: [{ from: start, to, insert }], anchor: at, head: at }
 }

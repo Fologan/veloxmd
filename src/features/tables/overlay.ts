@@ -30,7 +30,11 @@ import {
 import { extractTableData } from './parse.js'
 import type { RenderPlusOptions } from '../../render-plus.js'
 import { renderStaticTable } from './static-render.js'
+import { cellsOf } from './text/index.js'
 import type { TableModel } from './types.js'
+
+/** Un tramo de una línea del documento. */
+export interface TableTextSpan { line: number; from: number; to: number }
 
 export interface TableOverlayOptions {
   root: HTMLElement
@@ -44,6 +48,14 @@ export interface TableOverlayOptions {
    * aplicarlo como un único paso de deshacer.
    */
   onEdit?: (startLine: number, endLine: number, lines: string[]) => void
+  /** Vacía las celdas elegidas sin reescribir la tabla, con el foco en el texto y el cursor en la primera. */
+  onEmptyCells?: (cells: TableTextSpan[]) => void
+  /** Pega un texto en la primera de las celdas elegidas, con el foco en el texto y el cursor detrás. */
+  onPasteText?: (cells: TableTextSpan[], text: string) => void
+  /** Clic en una celda que se dibuja porque la tiene el encabezado, pero que su fila no llega a escribir. */
+  onMissingCell?: (line: number, col: number) => void
+  /** La tabla es texto (`tables: 'text'`): borrar vacía las celdas y no se lleva filas ni columnas. */
+  asText?: boolean
   /** Cómo se dibuja el contenido de las celdas (imágenes, fórmulas…). */
   render?: RenderPlusOptions
   labels?: TableLabels
@@ -100,6 +112,8 @@ interface MountedTable {
   blockLines: HTMLElement[]
   /** Las líneas de la tabla (no las del documento). */
   sourceLines: string[]
+  /** De cada fila dibujada (el encabezado, la primera), cuál es su línea en `sourceLines`. */
+  rowLines: number[]
   options: TableOverlayOptions
 }
 
@@ -120,6 +134,17 @@ export function shiftTableOverlays(root: HTMLElement, from: number, shift: numbe
     mounted.table.dataset.tableStart = String(mounted.start)
     mounted.table.dataset.tableEnd = String(mounted.end)
   }
+}
+
+/** La línea del documento de la fila dibujada a la altura `y` de la pantalla, y si `x` queda a su izquierda. */
+export function drawnTableRowAt(root: HTMLElement, x: number, y: number): { line: number; before: boolean } | null {
+  for (const mounted of mountedTables(root)) {
+    for (const [index, row] of Array.from(mounted.table.rows).entries()) {
+      const { top, bottom, left } = row.getBoundingClientRect()
+      if (top <= y && y < bottom) return { line: mounted.start + mounted.rowLines[index], before: x < left }
+    }
+  }
+  return null
 }
 
 /** Quita el dibujo de la tabla que ocupa `[start, end)` y enseña su Markdown. */
@@ -193,6 +218,20 @@ function makeInteractive(mounted: MountedTable, onEdit: NonNullable<TableOverlay
     paint()
   }
 
+  /** Dónde están en el documento las celdas elegidas; las que a su fila le faltan, no. */
+  const chosenSpans = (): TableTextSpan[] => {
+    const current = bounds()
+    if (!current) return []
+    return mounted.rowLines.slice(current.minRow + 1, current.maxRow + 2).flatMap((line) =>
+      cellsOf(mounted.sourceLines[line]).slice(current.minCol, current.maxCol + 1)
+        .map(({ from, to }) => ({ line: mounted.start + line, from, to })))
+  }
+
+  const emptyCells = () => {
+    const spans = chosenSpans()
+    if (spans.length) options.onEmptyCells?.(spans)
+  }
+
   const commit = (next: TableModel | null, after: Omit<PendingOverlay, 'start'> = {}) => {
     pendingByRoot.set(root, { start: mounted.start, ...after })
     try {
@@ -206,6 +245,10 @@ function makeInteractive(mounted: MountedTable, onEdit: NonNullable<TableOverlay
   const selectColumn = (col: number) => select({ row: -1, col }, { row: lastTableRow(model), col })
 
   const deleteSelection = () => {
+    if (options.asText) {
+      emptyCells()
+      return
+    }
     const current = bounds()
     if (!current) return
     const next = deleteRange(model, current)
@@ -221,7 +264,13 @@ function makeInteractive(mounted: MountedTable, onEdit: NonNullable<TableOverlay
     const current = bounds()
     if (!current) return
     const at = { row: current.minRow, col: current.minCol }
-    const block = parseClipboardBlock(text, html) ?? (text ? { cells: [[escapeTableCell(text)]] } : null)
+    const found = parseClipboardBlock(text, html)
+    if (!found && text && options.onPasteText) {
+      const spans = chosenSpans()
+      if (spans.length) options.onPasteText(spans, text)
+      return
+    }
+    const block = found ?? (text ? { cells: [[escapeTableCell(text)]] } : null)
     if (!block) return
     const height = block.cells.length
     const width = Math.max(...block.cells.map(row => row.length))
@@ -235,9 +284,11 @@ function makeInteractive(mounted: MountedTable, onEdit: NonNullable<TableOverlay
   }
 
   sink.addEventListener('keydown', event => {
+    const command = event.ctrlKey || event.metaKey
+    // Deshacer, buscar o guardar no son de las celdas: siguen hasta el editor y la app.
+    if (command && !['a', 'c', 'x', 'v'].includes(event.key.toLowerCase()) && event.key.length === 1) return
     event.stopPropagation()
     if (!selection) return
-    const command = event.ctrlKey || event.metaKey
     const step = steps[event.key]
     if (step && !command && !event.altKey) {
       event.preventDefault()
@@ -267,7 +318,12 @@ function makeInteractive(mounted: MountedTable, onEdit: NonNullable<TableOverlay
       select({ row: -1, col: 0 }, { row: lastTableRow(model), col: lastTableCol(model) })
       return
     }
-    if (command && ['c', 'x', 'v'].includes(event.key.toLowerCase())) return
+    if (command) return
+    if (event.key.length === 1 && !event.altKey && options.onEmptyCells) {
+      // Sustituye lo elegido: el navegador la escribe donde está el foco para entonces, que es el texto.
+      emptyCells()
+      return
+    }
     if (event.key.length === 1 || event.key === 'Enter' || event.key === 'Tab') event.preventDefault()
   })
   for (const type of ['beforeinput', 'input', 'keyup', 'keypress']) {
@@ -437,7 +493,10 @@ function makeInteractive(mounted: MountedTable, onEdit: NonNullable<TableOverlay
       winOf(table).removeEventListener('mouseup', onUp)
       if (dragged) return
       clearSelection()
-      activateTable(mounted, here)
+      const line = mounted.rowLines[here.row + 1]
+      const isMissing = line !== undefined && here.col >= cellsOf(mounted.sourceLines[line]).length
+      if (isMissing && options.onMissingCell) options.onMissingCell(mounted.start + line, here.col)
+      else activateTable(mounted, here)
     }
     winOf(table).addEventListener('mousemove', onMove)
     winOf(table).addEventListener('mouseup', onUp)
@@ -503,7 +562,8 @@ export function setupHybridTableOverlays(options: TableOverlayOptions): void {
         table.dataset.tableEnd = String(end)
         tagCells(table)
         const sourceLines = parsedLines.slice(start, end).map(line => line.raw)
-        const mounted: MountedTable = { table, model, start, end, blockLines, sourceLines, options: { ...options, onActivate } }
+        const rowLines = sourceLines.flatMap((_, line) => (parsedLines[start + line].blockType === 'table-separator' ? [] : [line]))
+        const mounted: MountedTable = { table, model, start, end, blockLines, sourceLines, rowLines, options: { ...options, onActivate } }
 
         mountedByElement.set(table, mounted)
         for (const element of blockLines) element.style.display = 'none'

@@ -141,6 +141,7 @@ export function renderPortableTable(
     for (let column = 0; column < columnCount; column++) {
       line += ` ${formatPortableTableCell(cells[column] ?? '', colW[column], getTableCellAlign(table, rowIndex, column))} ${border.v}`
     }
+    for (const cell of cells.slice(columnCount)) line += ` ${isolateRTL(normalizeTableCell(cell))} ${border.v}`
     return line
   }
 

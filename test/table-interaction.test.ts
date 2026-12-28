@@ -348,10 +348,14 @@ describe('table interaction on the hybrid overlay', () => {
     expect(modelOf(editor.getValue()).rows).toEqual([['P', 'Q']])
   })
 
-  it('keystrokes on the overlay sink never reach the document', () => {
+  it('a letter replaces the selected cells; the other keys never reach the document', () => {
     dragSelect(cell(0, 0), cell(0, 1))
-    key(document.activeElement!, 'q')
+    key(document.activeElement!, 'Enter')
+    key(document.activeElement!, 'Tab')
+    key(document.activeElement!, 'q', { altKey: true })
     expect(editor.getValue()).toBe(source)
+    key(document.activeElement!, 'q')
+    expect(modelOf(editor.getValue()).rows).toEqual([['', ''], ['u', '2']])
   })
 
   it('the "+" buttons add a row and a column and open the new cell', async () => {

@@ -393,6 +393,18 @@
   word-spacing: 0;
   white-space: pre;
   tab-size: 2;
+  /* Lo que se sale de una línea con `contain: layout` no se puede desplazar. */
+  contain: style;
+}
+
+/* Mientras se escribe en una tabla alineada que no cabe, el texto se desplaza de lado. */
+.live-tables-wide {
+  overflow: auto hidden;
+}
+
+/* Lo que se sale de un trozo tampoco se desplaza: el suyo no recorta. */
+.live-tables-wide .live-chunk:has(> .live-table-row.focused) {
+  content-visibility: visible;
 }
 
 /* Source is the calibrated plain-text drawing surface. Keep these metrics in
@@ -441,6 +453,15 @@
 
 .hybrid-mode .live-table-row {
   border-inline-start-color: var(--veloxmd-border-bright);
+}
+
+/* Escrita como texto (`tables: 'text'`), una fila larga sigue debajo: a la
+   derecha de la página se escribiría sin verlo. */
+.live-tables-text .live-table-header,
+.live-tables-text .live-table-separator,
+.live-tables-text .live-table-row {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 /* ---- Task lists ---- */
@@ -800,6 +821,15 @@
   opacity: 0.4;
   cursor: not-allowed;
   pointer-events: none;
+}
+
+/* Sigue recogiendo el clic: si no, el editor perdería el foco. */
+.veloxmd-toolbar [aria-disabled='true'],
+.veloxmd-toolbar [aria-disabled='true']:hover,
+.veloxmd-toolbar [aria-disabled='true']:active {
+  opacity: 0.4;
+  cursor: not-allowed;
+  background: none;
 }
 
 /* ---- Button inline text styling ---- */

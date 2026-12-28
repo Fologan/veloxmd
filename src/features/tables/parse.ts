@@ -213,9 +213,11 @@ export function extractTableData(lines: LiveLine[]): TableModel {
     return alignment && alignment !== 'default' ? alignment : 'left'
   })
   const model = createTableModel(headers, colAligns, borderKey)
+  const [margin] = /^\s*/.exec(lines[0]?.raw ?? '')!
+  if (margin) model.margin = margin
+  // Las celdas que pasan del encabezado se guardan: quien vuelva a escribir la tabla no puede perderlas.
   for (const row of rows) {
     while (row.length < headers.length) row.push('')
-    if (row.length > headers.length) row.length = headers.length
     model.rows.push(row)
   }
   return model

@@ -467,6 +467,36 @@ describe('SearchController', () => {
     expect(host.replaceRanges).toHaveBeenCalledTimes(1)
   })
 
+  it('reemplazar deja el foco en el panel, y Ctrl+Z deshace ahí lo reemplazado', () => {
+    const { host, controller, inputs, type, key } = setup(['a a a'])
+    const { replaceRanges, select } = host
+    // Como en el navegador: poner la selección en el texto se lleva allí el foco.
+    host.root.tabIndex = 0
+    host.replaceRanges = (ranges) => { replaceRanges(ranges); host.root.focus() }
+    host.select = (from, to) => { select(from, to); host.root.focus() }
+    controller.open({ replace: true })
+    type('a')
+    type('b', 1)
+    inputs()[1].focus()
+    key({ key: 'Enter' }, 1)
+    expect(document.activeElement).toBe(inputs()[1])
+    key({ key: 'Enter' }, 1)
+    expect(host.getLines()).toEqual(['b b a'])
+    key({ key: 'Enter', ctrlKey: true }, 1)
+    expect(document.activeElement).toBe(inputs()[1])
+    expect(host.getLines()).toEqual(['b b b'])
+
+    key({ key: 'z', ctrlKey: true }, 1)
+    expect(host.getLines()).toEqual(['b b a'])
+    key({ key: 'z', ctrlKey: true }, 1)
+    key({ key: 'z', ctrlKey: true }, 1)
+    expect(host.getLines()).toEqual(['a a a'])
+    // Lo que se escribe en un campo lo deshace el navegador.
+    const own = new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true })
+    inputs()[1].dispatchEvent(own)
+    expect(own.defaultPrevented).toBe(false)
+  })
+
   it('reemplazar sin coincidencias no llama al host', () => {
     const { host, controller, type, click } = setup(['abc'])
     controller.open({ replace: true })

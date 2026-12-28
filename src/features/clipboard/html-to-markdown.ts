@@ -6,6 +6,8 @@
 // navegador y convertir a Markdown con bloques e «inline» por separado.
 // =============================================================================
 
+import { htmlTableGrid } from '../tables/html-grid.js'
+
 /** Marca del HTML que copia Zafiro: al pegarlo de vuelta se usa el texto plano. */
 export const OWN_HTML = '<!-- zafiro -->'
 
@@ -501,23 +503,12 @@ function tableCell(cell: Element, context: Context): string {
 }
 
 function table(element: HTMLTableElement, context: Context): string {
-  const rows = [...element.querySelectorAll('tr')].filter((row) => row.closest('table') === element)
-  if (!rows.length) return ''
-  const cells = rows.map((row) => {
-    const out: string[] = []
-    for (const cell of row.children) {
-      if (cell.tagName !== 'TD' && cell.tagName !== 'TH') continue
-      out.push(tableCell(cell, context))
-      const span = Number.parseInt(cell.getAttribute('colspan') ?? '1', 10)
-      for (let i = 1; i < span; i++) out.push('')
-    }
-    return out
-  })
-  const width = Math.max(...cells.map((row) => row.length))
-  if (!width) return ''
-  const first = [...rows[0].children].filter((cell) => cell.tagName === 'TD' || cell.tagName === 'TH')
+  const grid = htmlTableGrid(element)
+  if (!grid.length) return ''
+  const width = Math.max(...grid.map((row) => row.length))
+  const cells = grid.map((row) => Array.from(row, (slot) => (slot?.starts ? tableCell(slot.cell, context) : '')))
   const aligns = Array.from({ length: width }, (_, index) => {
-    const cell = first[index]
+    const cell = grid[0][index]?.cell
     const align = (cell?.getAttribute('align') ?? (cell ? styleOf(cell).get('text-align') : '') ?? '').toLowerCase()
     return ALIGN[align] ?? '---'
   })

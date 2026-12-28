@@ -2,33 +2,57 @@
 // LiveEditorPlus — extends LiveEditor with all markdown features
 // =============================================================================
 
-import { LiveEditor, type EditorOptions, type LiveOptions, type PropertiesMode } from './editor.js'
+import { LiveEditor, type EditorOptions, type EditSource, type LiveOptions, type PropertiesMode } from './editor.js'
 import type { TableMenuEnv } from './features/context-menu/index.js'
 import type { LiveLine, LiveSegment } from './types.js'
 import { DocumentParser, parseLiveDocumentPlus } from './parse-block-plus.js'
 import { createSegmentNodePlus, renderLineElementPlus, type RenderPlusOptions } from './render-plus.js'
 import { CALLOUT_HIDDEN, CalloutFolds } from './features/callouts/index.js'
 import { toggleTaskLine } from './features/tasks/index.js'
+import type { TextChange, TextEdit, TextState } from './features/typing/index.js'
 import { DETAILS_HIDDEN, DetailsFolds } from './features/details/index.js'
 import { FootnoteRefs } from './features/footnotes/index.js'
 import { findTableBlockRange } from './features/tables/line.js'
+import { docOf } from './dom-env.js'
 import { ViewPool } from './view-pool.js'
 import {
+  drawnTableRowAt,
   extractTableData,
+  fitting,
+  formatCells,
   isTableBlockType,
+  keepCells,
+  placeTable,
   portableTableTextForSelection,
   revealTableSource,
   setupHybridTableOverlays,
   shiftTableOverlays,
   tableActionsAt,
   TableEditController,
+  TableTextKeys,
+  type GuardedEdit,
   type TableAction,
   type TableActionId,
   type TableBoundaryExit,
   type TableEditResult,
+  type TableLineKind,
+  type TableNote,
   type TableSelection,
+  type TableTextSpan,
 } from './features/tables/index.js'
 import { hostVisualBlocks, VisualBlockController } from './features/visual-blocks/index.js'
+
+const TABLE_KINDS: Readonly<Record<string, TableLineKind>> = {
+  'table-header': 'header',
+  'table-separator': 'dashes',
+  'table-row': 'body',
+}
+
+/** Lo que se deja ver a los lados del cursor en una tabla que no cabe. */
+const WIDE_TABLE_MARGIN = 40
+
+/** El campo que tiene el foco mientras hay celdas elegidas en una tabla dibujada. */
+const CHOSEN_CELLS = '.veloxmd-table-sink'
 
 export class LiveEditorPlus extends LiveEditor {
 
@@ -45,6 +69,22 @@ export class LiveEditorPlus extends LiveEditor {
   private tableStale = false
   /** Activar una tabla la alinea: no es una edición de quien escribe. */
   private aligningTable = false
+  /** Se vacía lo elegido para componer ahí una palabra: la tabla se alinea cuando esté entera. */
+  private aboutToCompose = false
+  /** La tabla que sigue abierta aunque el foco esté más arriba: ahí acaba lo que se elige. */
+  private openTable: HTMLElement[] | null = null
+  private readonly tableKeys = new TableTextKeys({
+    lines: () => this.lines,
+    kindOf: (line) => this.tableKindOf(line),
+    selection: () => this.saveSelection(),
+    flat: (line, offset = 0) => this._lineOffsetToFlat(line, offset) ?? 0,
+    select: (anchor, head) => this.select(anchor, head),
+    edit: (changes, { anchor, head = anchor }, kind) => {
+      this.focusRoot()
+      this.applyTextEdit({ changes, anchor, head }, kind)
+    },
+    isRtl: () => this.getSettings().direction === 'rtl',
+  })
   private readonly callouts = new CalloutFolds()
   private readonly views = new ViewPool()
   private properties: PropertiesMode = 'visible'
@@ -52,12 +92,22 @@ export class LiveEditorPlus extends LiveEditor {
   constructor(container: HTMLElement, options?: EditorOptions) {
     super(container, options)
     this.root.addEventListener('mousedown', (event) => this.onDrawnMouseDown(event), true)
+    // Tras un clic sobre lo elegido, el navegador coloca el cursor después.
+    this.root.addEventListener('click', () => {
+      if (this.saveSelection() && this.selectionIsEmpty()) this.settleInCell()
+      else setTimeout(() => this.settleInCell())
+    })
+    this.root.addEventListener('keyup', ({ key }) => {
+      if (/^(Arrow|Home$|End$|Page)/.test(key)) this.settleInCell()
+    })
     this.setProperties(options?.properties ?? 'visible')
     this.start(options)
   }
 
   override setOptions(options: LiveOptions): void {
+    const { tables } = this.getSettings()
     super.setOptions(options)
+    if (this.getSettings().tables !== tables) this.onTablesModeChange()
     if (options.properties) this.setProperties(options.properties)
   }
 
@@ -100,7 +150,9 @@ export class LiveEditorPlus extends LiveEditor {
       this.tableEdit.onAction((action) => this.handleTableAction(action))
       this.tableEdit.onNeedRerender((newLines, selection) => this.applyTableLines(newLines, selection))
       this.tableEdit.onEdit((result) => this.applyTableEdit(result))
-      this.root.addEventListener('beforeinput', () => this.activeTable()?.snap(this.root), true)
+      this.root.addEventListener('beforeinput', () => {
+        if (!this.composing) this.activeTable()?.snap(this.root)
+      }, true)
     }
     return this.tableEdit
   }
@@ -144,8 +196,15 @@ export class LiveEditorPlus extends LiveEditor {
   }
 
   protected override onKeyDown(e: KeyboardEvent): void {
+    if (e.target instanceof Element && e.target.matches(CHOSEN_CELLS)) {
+      // Con celdas elegidas solo llega aquí lo que no es de ellas. Deshacer y buscar son de la nota.
+      if (!/^[zyf]$/i.test(e.key) || !(e.ctrlKey || e.metaKey)) return
+      this.focusRoot()
+    }
     // Con Ctrl (deshacer, rehacer…) no hace falta: la tabla se pondrá al día después.
-    const table = this.tableStale && (e.ctrlKey || e.metaKey) ? null : this.activeTable()
+    // Mientras se compone una palabra, Enter y las flechas son de sus sugerencias.
+    const isElsewhere = this.composing || e.isComposing || this.tableStale && (e.ctrlKey || e.metaKey)
+    const table = isElsewhere ? null : this.activeTable()
     if (table && this.tableEdit) {
       const handled = this.tableEdit.handleKey(e)
       if (handled) {
@@ -176,8 +235,9 @@ export class LiveEditorPlus extends LiveEditor {
   }
 
   protected override handlesTextInputNatively(): boolean {
-    // La tabla relee y reformatea su propia celda tras cada tecla.
-    return this.activeTable() !== null
+    // La tabla relee y reformatea su propia celda tras cada tecla. Solo acierta con lo que
+    // entra donde está el cursor: lo que sustituye a algo, o va en varios sitios, no.
+    return this.activeTable() !== null && this.selectionIsEmpty() && !this.extraCursors.length
   }
 
   protected override copiesWholeLine(): boolean {
@@ -186,7 +246,8 @@ export class LiveEditorPlus extends LiveEditor {
   }
 
   protected override onInput(): void {
-    if (this.tableEdit?.isActive() && this.tableEdit.hasPendingSnap()) {
+    // Redibujar la tabla a mitad de una palabra que se compone repetiría sus letras.
+    if (!this.composing && this.tableEdit?.isActive() && this.tableEdit.hasPendingSnap()) {
       const pos = this.tableEdit.handleInput(this.root)
       if (pos) {
         this.commitManagedDomInput(pos)
@@ -197,8 +258,24 @@ export class LiveEditorPlus extends LiveEditor {
   }
 
   protected override onSelectionChange(): void {
+    // El foco fue al campo de las celdas elegidas: el cursor no ha entrado en la tabla.
+    if (this.hasChosenCells()) return
     super.onSelectionChange()
     if (!this.tableStale) this.tableEdit?.syncActiveCellFromSelection(this.root)
+    this.followWideTable()
+  }
+
+  /** Una tabla alineada no se parte: si es más ancha que la página, se desplaza con el cursor. */
+  private followWideTable(): void {
+    const range = this.tableEdit?.isActive() ? this.focusedBlockRange : null
+    const row = range && this.lineEls[range[0]]
+    const isWide = !!row && row.scrollWidth > row.clientWidth
+    this.root.classList.toggle('live-tables-wide', isWide)
+    const caret = isWide ? this.caretTarget()?.rect : null
+    if (!caret) return
+    const page = this.root.getBoundingClientRect()
+    if (caret.left < page.left) this.root.scrollLeft -= page.left - caret.left + WIDE_TABLE_MARGIN
+    else if (caret.right > page.right) this.root.scrollLeft += caret.right - page.right + WIDE_TABLE_MARGIN
   }
 
   protected override onFocusSettled(from: number, to: number): void {
@@ -218,8 +295,17 @@ export class LiveEditorPlus extends LiveEditor {
     // Re-activate the controller with updated block range
     const newEnd = start + newLines.length
     this.applyingTable = true
+    const table = this.tableEdit
+    const oldLines = this.lines.slice(start, end)
+    const replace = () => this.replaceLineRange(start, end, newLines, { cosmetic: this.aligningTable, after: selection })
     try {
-      this.replaceLineRange(start, end, newLines, { cosmetic: this.aligningTable, after: selection })
+      if (!this.aligningTable) replace()
+      else {
+        this.keepExtraCursors(replace, ({ line, offset }) => {
+          const [before, after] = [oldLines[line - start], newLines[line - start]]
+          return { line, offset: before === undefined || after === undefined ? offset : table.mapLineOffset(before, after, offset) }
+        })
+      }
     } finally {
       this.applyingTable = false
     }
@@ -262,7 +348,7 @@ export class LiveEditorPlus extends LiveEditor {
   /** Filas y columnas del menú de clic derecho cuando el clic cae en una tabla. */
   protected override tableMenuAt(position: { line: number; offset: number } | null): TableMenuEnv | null {
     // Sobre el overlay de una tabla (hybrid) el clic ya puso el cursor en la celda.
-    const at = position ?? (this.tableEdit?.isActive() ? this.saveCursor() : null)
+    const at = position ?? (this.isTableFocused() ? this.saveCursor() : null)
     if (!at || !tableActionsAt(this.lines, at.line, at.offset)) return null
     return {
       can: (action) => this.canRunTableAction(action as TableActionId),
@@ -418,10 +504,15 @@ export class LiveEditorPlus extends LiveEditor {
 
   /** Tras editar dentro de una tabla, sus columnas se vuelven a alinear. */
   protected override onEditSettled(): void {
-    this.activeTable()
+    if (!this.aboutToCompose) this.activeTable()
+  }
+
+  private isTableFocused(): boolean {
+    return this.focusedBlockRange !== null && this.tableKindOf(this.focusedBlockRange[0]) !== undefined
   }
 
   private activateTableEdit(range: [number, number]): void {
+    if (this.getSettings().tables === 'text') return
     this.tableStale = false
     this.aligningTable = true
     try {
@@ -473,6 +564,178 @@ export class LiveEditorPlus extends LiveEditor {
     if (this.viewMode === 'hybrid' && oldRange) this.setupTableBlocksInRange(oldRange[0], oldRange[1])
   }
 
+  /**
+   * Lo que se elige desde una tabla hacia arriba empieza fuera de ella, y ahí
+   * está el foco. Si la tabla se dibujara, su texto quedaría escondido y el
+   * navegador llevaría el final de lo elegido a debajo de ella.
+   */
+  protected override focusLine(line: number): void {
+    const selection = line >= 0 ? this.saveSelection() : null
+    const last = selection ? Math.max(selection.anchor.line, selection.focus.line) : line
+    const range = this.tableKindOf(last) ? this.multiLineBlockAt(last) : null
+    const [before] = this.openTable ?? []
+    this.openTable = range && range[0] > line ? this.lineEls.slice(range[0], range[1]) : null
+    super.focusLine(line)
+    if (line < 0) this.root.classList.remove('live-tables-wide')
+    const [now] = this.openTable ?? []
+    if (before === now) return
+    const { focusedBlockRange } = this
+    this.markFocused(this.lineEls.slice(focusedBlockRange?.[0] ?? line, focusedBlockRange?.[1] ?? line + 1), focusedBlockRange)
+    if (this.viewMode !== 'hybrid') return
+    this.runWithMutationSyncSuppressed(() => {
+      for (const first of [before, now]) {
+        const at = first?.isConnected ? Number(first.dataset.line) : -1
+        if (at >= 0) this.setupTableBlocksInRange(at, at + 1)
+      }
+    })
+  }
+
+  protected override markFocused(elements: Iterable<HTMLElement>, range: [number, number] | null): void {
+    super.markFocused([...elements, ...(this.openTable ?? [])], range)
+  }
+
+  // ---------------------------------------------------------------------------
+  // Tablas: ninguna edición pierde una celda, y con `tables: 'text'` se
+  // escriben como el texto que son
+  // ---------------------------------------------------------------------------
+
+  private tableKindOf(line: number): TableLineKind | undefined {
+    return TABLE_KINDS[this.parsed[line]?.blockType ?? '']
+  }
+
+  private tableNote(): TableNote {
+    return { lines: this.lines, kindOf: (line) => this.tableKindOf(line) }
+  }
+
+  private lineAt(flat: number): number {
+    return this._flatToLineOffset(flat)?.line ?? 0
+  }
+
+  protected override writesInTable(changes: readonly TextChange[]): boolean {
+    return changes.some(({ from, to }) => {
+      const [first, last] = [this.lineAt(from), this.lineAt(to)]
+      // Hasta el principio de una línea es toda la de antes.
+      return [first, last, Math.max(first, last - 1)].some((line) => this.tableKindOf(line))
+    })
+  }
+
+  protected override guardEdit(edit: GuardedEdit, source: EditSource): GuardedEdit | null {
+    const { kind, repeated, command, replaced, pasted } = source
+    if (!this.writesInTable(edit.changes)) {
+      const [{ from }] = edit.changes
+      // En un bloque de código, una tabla es código.
+      return pasted && edit.changes.length === 1 && !this.multiLineBlockAt(this.lineAt(from)) ? placeTable(this.lines, edit) : edit
+    }
+    const note = this.tableNote()
+    const fits = command ? fitting(note, edit, command) : edit
+    return fits && keepCells(note, fits, { pasted: kind !== 'type', command: !!command, repeated, replaced })
+  }
+
+  protected override editPerCell(rule: (state: TextState) => TextEdit | null, state: TextState): TextEdit | null | undefined {
+    const { anchor, head } = state
+    if (anchor === head) return undefined
+    const last = this.lineAt(Math.max(anchor, head))
+    for (let line = this.lineAt(Math.min(anchor, head)); line <= last; line++) {
+      if (this.tableKindOf(line)) return formatCells(this.tableNote(), rule, state)
+    }
+    return undefined
+  }
+
+  /** Dentro de una tabla no cabe un bloque; alrededor de toda ella, sí. */
+  protected override takesBlocks(): boolean {
+    const selection = this.saveSelection() ?? this.remembered
+    if (!selection) return true
+    const [first, last] = [selection.anchor.line, selection.focus.line].sort((a, b) => a - b)
+    const range = this.tableKindOf(first) ? this.multiLineBlockAt(first) : null
+    return !range || last >= range[1] || (first === range[0] && last === range[1] - 1)
+  }
+
+  private writesTablesAsText(): boolean {
+    const { tables, editable } = this.getSettings()
+    return tables === 'text' && editable
+  }
+
+  protected override handleBlockKey(e: KeyboardEvent): boolean {
+    if (!this.writesTablesAsText()) return false
+    // Con varios cursores, ← y → los mueven a todos a la vez.
+    if (this.extraCursors.length && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) return false
+    return this.tableKeys.handleKey(e)
+  }
+
+  protected override handleBlockInput(inputType: string): boolean {
+    return this.writesTablesAsText() && this.tableKeys.handleInput(inputType)
+  }
+
+  protected override beforeComposition(): void {
+    if (!this.isTableFocused()) return
+    this.aboutToCompose = true
+    try {
+      this.tableKeys.beforeComposition()
+    } finally {
+      this.aboutToCompose = false
+    }
+  }
+
+  protected override handleBlockMouseDown(e: MouseEvent): boolean {
+    if (!this.writesTablesAsText() || e.shiftKey || !(e.target instanceof Element)) return false
+    if (e.detail === 3 && this.tableKeys.handleTripleClick(e.target)) return true
+    // Fuera de toda línea: a un lado de una tabla dibujada, o debajo de la última.
+    if (e.target !== this.root && !e.target.matches('.live-chunk')) return false
+    if (this.isBelowText(e.clientY)) return this.tableKeys.handleClickBelow()
+    const row = drawnTableRowAt(this.root, e.clientX, e.clientY)
+    return !!row && this.tableKeys.handleClickBeside(row.line, row.before)
+  }
+
+  private settleInCell(): void {
+    if (this.writesTablesAsText() && !this.hasChosenCells() && !this.extraCursors.length) this.tableKeys.settle()
+  }
+
+  private selectionIsEmpty(): boolean {
+    const { anchor, head } = this.getSelection()
+    return anchor === head
+  }
+
+  private hasChosenCells(): boolean {
+    return docOf(this.root).activeElement?.matches(CHOSEN_CELLS) === true && this.hasFocus()
+  }
+
+  /** Pone `text` en vez de lo que dicen esas celdas, con el cursor tras el de la primera. */
+  private editCells(cells: TableTextSpan[], text: string): void {
+    const spans = cells.map(({ line, from, to }) => ({
+      from: this._lineOffsetToFlat(line, from) ?? 0,
+      to: this._lineOffsetToFlat(line, to) ?? 0,
+      insert: text,
+    }))
+    const changes = spans.filter(({ from, to }) => from < to || text)
+    const at = spans[0].from + text.length
+    this.root.focus({ preventScroll: true })
+    if (changes.length) this.applyTextEdit({ changes, anchor: at, head: at }, 'other', { pasted: !!text })
+    else this.select(at)
+  }
+
+  /** Se eligió editar las tablas de la otra manera: la que esté abierta cambia ya. */
+  private onTablesModeChange(): void {
+    this.tableEdit?.deactivate()
+    this.tableStale = false
+    const range = this.focusedBlockRange
+    if (range && this.isTableFocused()) this.activateTableEdit(range)
+    if (this.viewMode === 'hybrid') this.runWithMutationSyncSuppressed(() => this.setupTableBlocksInRange(0, this.parsed.length))
+  }
+
+  /**
+   * Inserta una tabla en su propio hueco, con el cursor en la primera celda.
+   * Dentro de otra no cabe: se abre el menú con lo que se puede hacer en ella.
+   */
+  override insertTable(table?: string): void {
+    this.focusRoot()
+    const line = this.saveCursor()?.line ?? 0
+    if (this.tableKindOf(line)) {
+      this.openContextMenu()
+      return
+    }
+    super.insertTable(table)
+  }
+
   protected override transformCopiedText(text: string): string {
     const portable = portableTableTextForSelection(text, parseLiveDocumentPlus)
     if (portable === null) return text
@@ -495,6 +758,10 @@ export class LiveEditorPlus extends LiveEditor {
       scanEnd: endIdx,
       onActivate: () => this.onSelectionChange(),
       onEdit: (start, end, lines) => this.replaceLineRange(start, end, lines),
+      onEmptyCells: (cells) => this.editCells(cells, ''),
+      onPasteText: ([cell], text) => this.editCells([cell], text),
+      onMissingCell: (line, col) => this.tableKeys.choose(line, col),
+      asText: this.getSettings().tables === 'text',
       render: { ...this.renderOptions(), reuseView: undefined },
       labels: this.labels.tables,
     })

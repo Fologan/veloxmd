@@ -24,7 +24,7 @@ import {
   type TableCellBounds,
 } from './ops.js'
 import { injectTableInteractionStyles, TABLE_CELLS_HIGHLIGHT, TABLE_RANGE_LINE_CLASS } from './interaction-styles.js'
-import { setFlatOffset } from '../../cursor.js'
+import { getFlatOffset, modelText, setFlatOffset } from '../../cursor.js'
 import { lineElement } from '../../line-index.js'
 export { type TableAction }
 
@@ -128,7 +128,7 @@ export class TableEditController {
     if (!lineElement) return false
     const relativeLine = Number(lineElement.dataset.line) - this.blockRange[0]
     if (relativeLine < 0 || relativeLine >= this.lastRender.text.split('\n').length) return false
-    const offset = this.flatOffset(lineElement, selection.focusNode!, selection.focusOffset)
+    const offset = getFlatOffset(lineElement, selection.focusNode!, selection.focusOffset)
     const cell = cursorToTableCell(this.model, this.toAbs(relativeLine, offset), this.lastRender.cellMap)
     if (!cell) return false
     const changed = cell.row !== this.activeRow || cell.col !== this.activeCol || this.selectionScope !== 'column'
@@ -147,7 +147,7 @@ export class TableEditController {
     if (!lineElement) return null
 
     const line = Number(lineElement.dataset.line)
-    const offset = this.flatOffset(lineElement, range.startContainer, range.startOffset)
+    const offset = getFlatOffset(lineElement, range.startContainer, range.startOffset)
     if (line === this.blockRange[0] && offset === 0) return 'before'
     if (line === this.blockRange[1] - 1 && offset === this.readLineText(lineElement).length) return 'after'
     return null
@@ -180,7 +180,7 @@ export class TableEditController {
       const r = sel.getRangeAt(0), lineEl = this.lineOf(r.startContainer, root)
       if (lineEl) {
         cLine = parseInt(lineEl.dataset.line || '0', 10) - this.blockRange[0]
-        cOff = this.flatOffset(lineEl, r.startContainer, r.startOffset)
+        cOff = getFlatOffset(lineEl, r.startContainer, r.startOffset)
       }
     }
     this.snapData = { lineTexts, cursorLine: cLine, cursorOffset: cOff }
@@ -250,6 +250,8 @@ export class TableEditController {
   executeAction(action: TableAction): string[] | null {
     if (!this.model || !this.lastRender) return null
     const cc = this.model.headers.length
+    // En una celda que pasa del encabezado, la columna es la última que tiene la tabla.
+    this.activeCol = Math.min(this.activeCol, cc - 1)
     switch (action.type) {
       case 'add-row': return this.insertRowBelow()
       case 'add-col':
@@ -487,7 +489,7 @@ export class TableEditController {
     if (!lineElement) return null
     const relativeLine = Number(lineElement.dataset.line) - this.blockRange[0]
     if (relativeLine < 0 || relativeLine >= this.blockRange[1] - this.blockRange[0]) return null
-    const flat = this.flatOffset(lineElement, node, offset)
+    const flat = getFlatOffset(lineElement, node, offset)
     return cursorToTableCell(this.model, this.toAbs(relativeLine, flat), this.lastRender.cellMap)
   }
 
@@ -621,7 +623,7 @@ export class TableEditController {
     if (!this.blockRange) return
     for (let i = 0; i < lines.length; i++) {
       const el = lineElement(root, this.blockRange[0] + i)
-      if (el && el.textContent !== lines[i]) el.textContent = lines[i]
+      if (el && this.readLineText(el) !== lines[i]) el.textContent = lines[i]
     }
   }
 
@@ -639,7 +641,7 @@ export class TableEditController {
       const line = Number(lineElement.dataset.line)
       const relativeLine = line - this.blockRange![0]
       if (relativeLine < 0 || relativeLine >= oldLines.length || relativeLine >= newLines.length) return null
-      const flatOffset = this.flatOffset(lineElement, node!, offset)
+      const flatOffset = getFlatOffset(lineElement, node!, offset)
       return { line, offset: this.mapLineOffset(oldLines[relativeLine], newLines[relativeLine], flatOffset) }
     }
     const anchor = endpoint(selection.anchorNode, selection.anchorOffset)
@@ -647,7 +649,8 @@ export class TableEditController {
     return anchor && focus ? { anchor, focus } : null
   }
 
-  private mapLineOffset(oldLine: string, newLine: string, offset: number): number {
+  /** Dónde queda un sitio de una fila cuando se vuelve a alinear. */
+  mapLineOffset(oldLine: string, newLine: string, offset: number): number {
     const safeOffset = Math.max(0, Math.min(offset, oldLine.length))
     if (safeOffset === 0) return 0
     if (safeOffset === oldLine.length) return newLine.length
@@ -686,17 +689,9 @@ export class TableEditController {
     return offsets
   }
 
+  /** Con el texto que tapan los adornos: sin los datos de una imagen, la fila nunca parecería alineada. */
   private readLineText(el: HTMLElement): string {
-    let t = ''
-    for (let n = 0; n < el.childNodes.length; n++) {
-      const nd = el.childNodes[n]
-      if (nd.nodeType === Node.TEXT_NODE) t += nd.textContent || ''
-      else if (nd instanceof HTMLElement) {
-        if (nd.contentEditable === 'false') continue
-        t += nd.textContent || ''
-      }
-    }
-    return t
+    return modelText(el).replace(/\n$/, '')
   }
 
   private lineOf(node: Node | null, root: HTMLElement): HTMLElement | null {
@@ -706,18 +701,6 @@ export class TableEditController {
       c = c.parentNode
     }
     return null
-  }
-
-  private flatOffset(lineEl: HTMLElement, container: Node, offset: number): number {
-    let flat = 0
-    const walk = (node: Node): boolean => {
-      if (node === container) { flat += (node.nodeType === Node.TEXT_NODE) ? offset : 0; return true }
-      if (node.nodeType === Node.TEXT_NODE) flat += (node.textContent || '').length
-      else if (node instanceof HTMLElement && node.contentEditable === 'false') return false
-      for (let n = 0; n < node.childNodes.length; n++) { if (walk(node.childNodes[n])) return true }
-      return false
-    }
-    walk(lineEl); return flat
   }
 
   private fromAbs(abs: number): { line: number; offset: number } | null {

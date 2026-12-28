@@ -312,6 +312,15 @@ describe('table ops — clipboard parsing', () => {
     expect(parseHtmlTableBlock('<p>no</p>')).toBeNull()
   })
 
+  it('reads HTML tables with rowspan: the rows below keep their columns', () => {
+    const html = '<table><tr><th>A</th><th>B</th><th>C</th></tr><tr><td rowspan="2">1</td><td>2</td><td>3</td></tr><tr><td>4</td><td>5</td></tr></table>'
+    expect(parseHtmlTableBlock(html)!.cells).toEqual([['A', 'B', 'C'], ['1', '2', '3'], ['', '4', '5']])
+  })
+
+  it('leaves the images of a copied text to the editor: their data is not a cell', () => {
+    expect(parseClipboardBlock(`![][photo]\n\n[photo]: data:image/png;base64,${'A'.repeat(400)}`)).toBeNull()
+  })
+
   it('prefers HTML, then Markdown, then TSV', () => {
     expect(parseClipboardBlock('a\tb', '<table><tr><td>h</td></tr></table>')!.cells).toEqual([['h']])
     expect(parseClipboardBlock('| A |\n| --- |\n| x |')!.cells).toEqual([['A'], ['x']])

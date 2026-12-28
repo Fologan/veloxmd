@@ -4,6 +4,8 @@
 // del cuerpo van de 0 a `rows.length - 1`.
 
 import { visibleText } from '../../inline-cache.js'
+import { splitDefinitions } from '../images/embedded.js'
+import { htmlTableGrid, type HtmlGridSlot } from './html-grid.js'
 import { renderTableText } from './live-render.js'
 import { getTableBorderKey } from './model.js'
 import { extractRawTableCells, isTableSeparator, parseTableAlignments } from './parse.js'
@@ -27,9 +29,10 @@ function moveItem<T>(list: T[], from: number, to: number): T[] {
   return copy
 }
 
+/** Todas las filas llegan al menos hasta la última columna; las celdas que pasan de ella se conservan. */
 function toGrid(table: TableModel): Grid {
   const width = table.headers.length
-  const fit = (cells: string[]) => Array.from({ length: width }, (_, col) => cells[col] ?? '')
+  const fit = (cells: string[]) => Array.from({ length: Math.max(width, cells.length) }, (_, col) => cells[col] ?? '')
   return {
     cells: [fit(table.headers), ...table.rows.map(fit)],
     rowAligns: [table.rowAligns[-1], ...table.rows.map((_, row) => table.rowAligns[row])],
@@ -45,6 +48,7 @@ function fromGrid(table: TableModel, grid: Grid, colAligns: TableAlign[] = table
     colAligns: colAligns.slice(),
     rowAligns,
     borderKey: table.borderKey,
+    ...(table.margin && { margin: table.margin }),
   }
 }
 
@@ -323,7 +327,7 @@ export function pasteBlock(table: TableModel, at: TableCell, block: TableBlock):
     return own
   })
   const cells = Array.from({ length: gridRows }, (_, gridRow) =>
-    Array.from({ length: cols }, (_, col) => {
+    Array.from({ length: Math.max(cols, grid.cells[gridRow]?.length ?? 0) }, (_, col) => {
       const r = gridRow - (start.row + 1)
       const c = col - start.col
       const inside = r >= 0 && r < height && c >= 0 && c < width
@@ -406,25 +410,20 @@ export function parseHtmlTableBlock(html: string): TableBlock | null {
   const doc = new DOMParser().parseFromString(html, 'text/html')
   const table = doc.querySelector('table')
   if (!table) return null
-  const cells: string[][] = []
-  for (const tr of Array.from(table.querySelectorAll('tr'))) {
-    if (tr.closest('table') !== table) continue
-    const row: string[] = []
-    for (const cell of Array.from(tr.children)) {
-      if (cell.tagName !== 'TD' && cell.tagName !== 'TH') continue
-      row.push(escapeTableCell((cell.textContent ?? '').replace(/\s+/g, ' ')))
-      const span = Number(cell.getAttribute('colspan') ?? 1)
-      for (let extra = 1; extra < span && extra < 100; extra++) row.push('')
-    }
-    if (row.length) cells.push(row)
-  }
-  if (!cells.length) return null
-  const width = Math.max(...cells.map(row => row.length))
-  return { cells: cells.map(row => Array.from({ length: width }, (_, col) => row[col] ?? '')) }
+  const grid = htmlTableGrid(table)
+  if (!grid.length) return null
+  const width = Math.max(...grid.map(row => row.length))
+  const read = (slot?: HtmlGridSlot) => (slot?.starts ? escapeTableCell((slot.cell.textContent ?? '').replace(/\s+/g, ' ')) : '')
+  return { cells: grid.map(row => Array.from({ length: width }, (_, col) => read(row[col]))) }
 }
 
-/** Interpreta lo copiado: tabla HTML, tabla Markdown o TSV, por ese orden. */
+/**
+ * Interpreta lo copiado: tabla HTML, tabla Markdown o TSV, por ese orden.
+ * `null` si no es una tabla o si trae imágenes: sus datos van al final de la
+ * nota, no a una celda, y eso lo hace el editor.
+ */
 export function parseClipboardBlock(text: string, html = ''): TableBlock | null {
+  if (splitDefinitions(text).definitions.length) return null
   return (html ? parseHtmlTableBlock(html) : null)
     ?? parseMarkdownTableBlock(text)
     ?? parseTsvBlock(text)

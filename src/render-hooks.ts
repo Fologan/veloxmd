@@ -67,6 +67,9 @@ export interface RenderLabels {
   htmlUnblock: string
   /** Lleva a verla en marcha, desde el modo de edición. */
   htmlShow: string
+  /** Agranda la página hasta llenar la pantalla. */
+  htmlFull: string
+  htmlFullExit: string
   /** Lo que dijo con `alert`, que aquí no abre una ventana. */
   htmlSaid: string
   /** Su código falló: `{message}` es el error. */
@@ -101,6 +104,8 @@ export const DEFAULT_RENDER_LABELS: RenderLabels = {
   htmlNoteBlocked: 'You blocked the HTML pages in this note.',
   htmlUnblock: 'Unblock',
   htmlShow: 'View page',
+  htmlFull: 'Full screen',
+  htmlFullExit: 'Exit full screen',
   htmlSaid: 'Message from the block: {message}',
   htmlError: 'Error in the block: {message}.',
   htmlBlocked: 'Not loaded from the internet: {hosts}. Everything must be inside the block.',

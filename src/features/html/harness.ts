@@ -12,6 +12,10 @@ import { TICK } from './loop-guard.js'
 
 /** El alto de «ventana» que ve la página: lo que mide `100vh`, lo que dice `innerHeight`. */
 export const SCREEN_HEIGHT = 600
+/** Lo que vale un `vh` en la página; sin definir, el de siempre. */
+export const SCREEN_UNIT = '--veloxmd-vh'
+/** Lo lleva el elemento de la página que está a pantalla completa. */
+export const FULL = 'data-veloxmd-full'
 /** De aquí no pasa un bloque en la nota: el resto se recorre dentro de él. */
 export const TALLEST = 1600
 
@@ -68,7 +72,8 @@ export const harness = (asked: boolean): string => String.raw`(() => {
 
   // --- Cuánto mide. El marco crece con el contenido, así que el contenido no puede crecer con el marco.
   const realHeight = Object.getOwnPropertyDescriptor(window, 'innerHeight')?.get?.bind(window) ?? (() => root.clientHeight)
-  try { Object.defineProperty(window, 'innerHeight', { get: () => ${SCREEN_HEIGHT}, set() {}, configurable: true }) } catch {}
+  try { Object.defineProperty(window, 'innerHeight', { get: () => full ? realHeight() : ${SCREEN_HEIGHT}, set() {}, configurable: true }) } catch {}
+  let full = null, shrinking
   let height = 0, resizedAt = -1000, chased = 0, rested = false, excess = 0, added = false, calm
   addEventListener('resize', () => { resizedAt = performance.now() })
   const natural = () => {
@@ -84,6 +89,7 @@ export const harness = (asked: boolean): string => String.raw`(() => {
     .observe(root, { childList: true, subtree: true })
   const grow = (next) => send('size', { height: height = next })
   const measure = () => {
+    if (full || shrinking) return
     const next = natural()
     const isNew = added
     added = false
@@ -104,6 +110,71 @@ export const harness = (asked: boolean): string => String.raw`(() => {
   sizes.observe(root)
   addEventListener('DOMContentLoaded', () => { sizes.observe(document.body); measure() })
   addEventListener('load', () => { measure(); setTimeout(measure, 400) })
+
+  // --- Pantalla completa. No la da el navegador, que aquí no deja, sino la nota: quien
+  // lee siempre tiene a la vista cómo salir, y sirve también donde solo la tienen los vídeos.
+  let wanted = null
+  const tell = (el, type) => { for (const name of [type, 'webkit' + type]) el.dispatchEvent(new Event(name, { bubbles: true, composed: true })) }
+  const showFull = (el) => {
+    full?.removeAttribute('${FULL}')
+    full = el
+    full?.setAttribute('${FULL}', '')
+  }
+  const enter = (el) => new Promise((resolve, reject) => {
+    wanted?.reject(new TypeError('Fullscreen request replaced'))
+    wanted = null
+    if (full) {
+      if (full !== el) { showFull(el); tell(el, 'fullscreenchange') }
+      return resolve()
+    }
+    wanted = { el, resolve, reject }
+    send('full', { on: true })
+  })
+  const leave = () => {
+    if (full) send('full', { on: false })
+    return Promise.resolve()
+  }
+  /** Lo que contesta la nota: que ya está a pantalla completa, que dejó de estarlo o que no se puede. */
+  const turn = (on, kept) => {
+    const asked = wanted, before = full
+    wanted = null
+    if (on !== !!before) {
+      showFull(on ? asked?.el ?? root : null)
+      if (on) root.style.setProperty('${SCREEN_UNIT}', '1vh')
+      else root.style.removeProperty('${SCREEN_UNIT}')
+      if (!on) height = kept
+      root.style.scrollbarWidth = on || height > ${TALLEST} ? 'auto' : 'none'
+      dispatchEvent(new Event('resize'))
+      tell(full ?? before, 'fullscreenchange')
+      if (!on) settle()
+    }
+    if (!asked) return
+    if (on) return asked.resolve()
+    tell(asked.el, 'fullscreenerror')
+    asked.reject(new TypeError('Fullscreen request denied'))
+  }
+  /** Al salir, el marco tarda un momento en volver a su alto: medir antes lo dejaría grande para siempre. */
+  const settle = () => {
+    clearTimeout(shrinking)
+    const back = () => {
+      clearTimeout(shrinking)
+      shrinking = undefined
+      removeEventListener('resize', check)
+      measure()
+    }
+    const check = () => { if (realHeight() <= height) back() }
+    shrinking = setTimeout(back, 1000)
+    addEventListener('resize', check)
+    check()
+  }
+  const define = (target, names, value) => {
+    for (const name of names) try { Object.defineProperty(target, name, { ...value, configurable: true }) } catch {}
+  }
+  define(Element.prototype, ['requestFullscreen', 'webkitRequestFullscreen', 'webkitRequestFullScreen'], { value() { return enter(this) }, writable: true })
+  define(document, ['exitFullscreen', 'webkitExitFullscreen', 'webkitCancelFullScreen'], { value: leave, writable: true })
+  define(document, ['fullscreenElement', 'webkitFullscreenElement', 'webkitCurrentFullScreenElement'], { get: () => full })
+  define(document, ['fullscreenEnabled', 'webkitFullscreenEnabled'], { get: () => true })
+  define(document, ['fullscreen', 'webkitIsFullScreen'], { get: () => !!full })
 
   // --- Lo que dice, lo que falla y lo que pide de internet
   window.alert = (message = '') => send('said', { message: String(message) })
@@ -221,6 +292,7 @@ export const harness = (asked: boolean): string => String.raw`(() => {
     if (event.source !== host) return
     const ask = event.data?.${CHANNEL}
     if (ask === 'ping') send('pong')
+    if (ask === 'full') turn(event.data.on === true, Number(event.data.height) || height)
     if (ask === 'picture') {
       try { send('picture', picture()) } catch (error) { send('picture', { failed: String(error) }) }
     }

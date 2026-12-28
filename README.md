@@ -146,6 +146,8 @@ Pages only run while reading; in the editor, the block is a card with its title 
 <meta http-equiv="Content-Security-Policy" content="frame-src 'none'">
 ```
 
+A block 400 px tall or more has a full screen button below it. Its page can ask too, with `requestFullscreen()`, when someone presses in it. The way out belongs to the note and stays on top.
+
 ### A note in a PNG
 
 ```ts

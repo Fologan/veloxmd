@@ -187,6 +187,8 @@ const ES: EditorLabels = {
     htmlNoteBlocked: 'Bloqueaste las páginas HTML de esta nota.',
     htmlUnblock: 'Desbloquear',
     htmlShow: 'Ver la página',
+    htmlFull: 'Pantalla completa',
+    htmlFullExit: 'Salir de pantalla completa',
     htmlSaid: 'Mensaje del bloque: {message}',
     htmlError: 'Error en el bloque: {message}.',
     htmlBlocked: 'No se carga de internet: {hosts}. Todo tiene que ir dentro del bloque.',

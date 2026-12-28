@@ -35,6 +35,23 @@ la página que contiene el editor, y Zafiro lo hace:
 <meta http-equiv="Content-Security-Policy" content="frame-src 'none'">
 ```
 
+## Pantalla completa
+
+Un bloque de 400 px de alto o más lleva debajo un botón para agrandarlo. La
+página también puede pedirlo con lo de siempre (`elemento.requestFullscreen()`,
+`document.exitFullscreen()`, `fullscreenchange`, `:fullscreen`), si alguien acaba
+de pulsar en ella.
+
+El navegador no se lo permite a un marco aislado, así que quien se agranda es el
+bloque, desde la nota. Por eso la salida (✕) es de la nota y va siempre encima: una
+página no puede hacerse pasar por otra sin que se vea cómo salir. Donde el
+navegador no da la pantalla completa (Safari en un iPhone), llena la ventana.
+
+Dentro, `innerHeight` y `vh` pasan a valer lo que mide la pantalla y salta un
+`resize`: un juego que se ajusta al tamaño de la ventana no tiene que hacer nada
+más. Un `vh` dentro de `@media` sigue valiendo lo de siempre. Al abrir un enlace o
+pararse la página, se sale.
+
 ## Qué pasa si…
 
 - **…se queda en un bucle.** `loop-guard.ts` añade a cada `while` y `for` una
@@ -46,7 +63,7 @@ la página que contiene el editor, y Zafiro lo hace:
 - **…hay muchos.** Solo están en marcha los que se ven, los cercanos y los cuatro
   últimos que se vieron. Al volver a uno que se paró, empieza de nuevo.
 - **…crece con la ventana.** El bloque mide lo que su contenido, así que `100vh`
-  vale siempre 600 px. A partir de 1600 px se recorre por dentro.
+  vale siempre 600 px, salvo a pantalla completa. A partir de 1600 px se recorre por dentro.
 - **…quiere el cursor.** Se le devuelve a quien escribe, salvo que haya pulsado
   dentro. Con `Escape` se vuelve a la nota.
 

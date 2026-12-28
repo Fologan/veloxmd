@@ -58,15 +58,20 @@ describe('la página de un bloque', () => {
 
   it('el alto de la ventana es fijo: el bloque crece con su contenido', () => {
     const page = htmlPage('<style>a{height:100vh;width:50vw}</style><b style="min-height:.5dvh">90vh</b>')
-    expect(page).toContain('a{height:600px;width:50vw}')
-    expect(page).toContain('style="min-height:3px"')
+    expect(page).toContain('a{height:calc(var(--veloxmd-vh, 6px) * 100);width:50vw}')
+    expect(page).toContain('style="min-height:calc(var(--veloxmd-vh, 6px) * 0.5)"')
     expect(page).toContain('>90vh<')
+  })
+
+  it('una condición no admite variables, y `:fullscreen` es lo que marca la nota', () => {
+    const page = htmlPage('<style>@media (min-height:50vh) and (width>1px){a:fullscreen{top:1vh}}#a:not(:-webkit-full-screen){--alto-100vh:1}</style>')
+    expect(page).toContain('@media (min-height:300px) and (width>1px){a[data-veloxmd-full]{top:calc(var(--veloxmd-vh, 6px) * 1)}}#a:not([data-veloxmd-full]){--alto-100vh:1}')
   })
 
   it('no toca «vh» dentro de una foto, un texto o un comentario', () => {
     const css = '/* don\'t 5vh */ a{background:url(data:image/webp;base64,AA/8vh+7VH=) 0 -10vh;content:"9vh"} b{background:url("data:x,3vh")}'
     const page = htmlPage(`<style>${css}</style><i style="background:url('data:x,3vh');top:10vh"></i>`)
-    expect(page).toContain(`<style>${css.replace('-10vh', '-60px')}</style><i style="background:url('data:x,3vh');top:60px"></i>`)
+    expect(page).toContain(`<style>${css.replace('-10vh', 'calc(var(--veloxmd-vh, 6px) * -10)')}</style><i style="background:url('data:x,3vh');top:calc(var(--veloxmd-vh, 6px) * 10)"></i>`)
   })
 })
 

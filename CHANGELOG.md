@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.1
+
+### Added
+
+- **Full screen for HTML blocks**: a block 400 px tall or more gets a button below it, and its page can ask with the usual `requestFullscreen()` when someone presses in it. `:fullscreen`, `fullscreenchange` and `document.exitFullscreen()` work as expected. The way out belongs to the note and always stays on top. Where the browser has no full screen for pages, as on an iPhone, the block fills the window.
+- Labels `htmlFull` and `htmlFullExit`.
+
+### Changed
+
+- In full screen, `innerHeight` and `vh` are those of the screen. In the note they stay fixed at 600 px, as before.
+
 ## 0.3.0
 
 A note can now travel as a single picture.

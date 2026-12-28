@@ -1,6 +1,6 @@
 {
   "name": "veloxmd",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Markdown editor that renders in place as you type. Live preview, tables, folding, multi-cursor, wikilinks. Vanilla TypeScript, zero dependencies.",
   "type": "module",
   "main": "./dist/index.cjs",

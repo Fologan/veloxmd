@@ -29,6 +29,104 @@
   background: transparent;
 }
 
+/* A pantalla completa, o llenando la ventana. El hueco de los lados es para la muesca del teléfono. */
+.veloxmd-html-surface.is-full {
+  position: fixed;
+  z-index: 2147483647;
+  inset: 0;
+  box-sizing: border-box;
+  width: auto;
+  max-width: none;
+  height: auto !important;
+  max-height: none;
+  margin: 0;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  border: 0;
+  border-radius: 0;
+  background: #000;
+}
+
+.veloxmd-html-surface.is-full > .veloxmd-html-frame {
+  height: 100% !important;
+}
+
+.veloxmd-html-exit {
+  position: absolute;
+  top: calc(env(safe-area-inset-top) + 8px);
+  left: 50%;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 1px solid rgb(255 255 255 / 45%);
+  border-radius: 50%;
+  background: rgb(0 0 0 / 60%);
+  color: #fff;
+  cursor: pointer;
+  font: 16px/1 system-ui, sans-serif;
+  opacity: .7;
+  translate: -50% 0;
+}
+
+/* De pie, la parte de arriba de un juego suele ir llena de botones; el lado, a media altura, no. */
+@media (orientation: portrait) {
+  .veloxmd-html-exit {
+    top: 50%;
+    left: calc(env(safe-area-inset-left) + 8px);
+    translate: 0 -50%;
+  }
+}
+
+.veloxmd-html-exit:is(:hover, :focus-visible) {
+  opacity: 1;
+}
+
+.veloxmd-html-foot {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding-top: 4px;
+}
+
+.veloxmd-html-full {
+  display: inline-flex;
+  flex: none;
+  order: 1;
+  align-items: center;
+  gap: 6px;
+  margin-inline-start: auto;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--veloxmd-text-muted);
+  cursor: pointer;
+  font: 12px/1.5 var(--veloxmd-font-family);
+  user-select: none;
+}
+
+.veloxmd-html-full:is(:hover, :focus-visible) {
+  background: var(--veloxmd-surface);
+  color: var(--veloxmd-text);
+}
+
+@media (pointer: coarse) {
+  .veloxmd-html-exit {
+    width: 44px;
+    height: 44px;
+  }
+
+  .veloxmd-html-full {
+    padding: 10px 12px;
+    font-size: 14px;
+  }
+}
+
+@media print {
+  .veloxmd-html-full {
+    display: none;
+  }
+}
+
 /* Mientras se edita: qué página es y cómo verla. */
 .veloxmd-html-card {
   display: flex;
@@ -65,6 +163,6 @@
 }
 
 .veloxmd-html-note {
-  padding: 4px 2px 0;
+  padding: 4px 2px;
   overflow-wrap: anywhere;
 }
